@@ -205,8 +205,11 @@ limits and uninstall: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Scheduling
 
-Nothing is scheduled by the tool. Cron in WSL only fires while WSL runs, so pair a
-daytime slot with `@reboot ... --if-stale`:
+Nothing is scheduled by the tool. These are crontab lines for cron inside the WSL
+distro (`crontab -e` there), not a Windows task. Cron in WSL only fires while WSL runs,
+and `@reboot` only when cron starts with the distro: enable systemd in `/etc/wsl.conf`
+(`[boot]` `systemd=true`) or start cron from a `[boot]` `command=`. Check with
+`service cron status`. Then pair a daytime slot with `@reboot ... --if-stale`:
 
 ```cron
 0 13 * * 0   $HOME/.local/bin/maint clean
