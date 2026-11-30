@@ -37,6 +37,13 @@ state_is_stale() {
   local name="$1" days="$2" last now
   last=$(state_get "lastrun.$name")
   [ -n "$last" ] || return 0
+  # A hand-edited or truncated value would otherwise abort under set -u on
+  # every run; treat it as never run so the next run rewrites it.
+  case "$last" in
+    *[!0-9]*)
+      echo "[warn] $(state_file): lastrun.$name is not a timestamp ($last), treating as stale" >&2
+      return 0 ;;
+  esac
   now=$(date +%s)
   [ $(( now - last )) -ge $(( days * 86400 )) ]
 }

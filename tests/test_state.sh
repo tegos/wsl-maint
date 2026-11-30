@@ -29,6 +29,15 @@ assert_fails "state_is_stale clean 7" "just ran is not stale"
 state_set "lastrun.clean" "$(( $(date +%s) - 8 * 86400 ))"
 assert_ok "state_is_stale clean 7" "8 days old is stale"
 
+# a hand-edited or truncated value must not kill the run (set -u turned
+# "abc" into an unbound variable, so --if-stale exited 1 on every run)
+for bad in abc 12abc -5 " "; do
+  state_set "lastrun.clean" "$bad"
+  err=$( (state_is_stale clean 7; echo "rc=$?") 2>&1 )
+  assert_contains "$err" "rc=0" "non-numeric lastrun '$bad' counts as stale"
+  assert_contains "$err" "[warn]" "non-numeric lastrun '$bad' is warned about"
+done
+
 # audit table
 mkdir -p "$TMP/cache/junk"
 head -c 4096 /dev/zero > "$TMP/cache/junk/blob"
