@@ -581,7 +581,7 @@ Test-BrokenConfigStopsBeforeAnyAction
 # The native stand-in is compiled once for the file; a box without the in-box
 # compiler skips the one test that needs it rather than failing.
 $script:FakeDir = $null
-try { $script:FakeDir = New-FakeNativeExe } catch { [Console]::Out.WriteLine("  SKIP cannot compile the fake exe ($_)") }
+try { $script:FakeDir = New-FakeNativeExe } catch { [Console]::Out.WriteLine("  SKIP cannot build or run the fake exe ($_)") }
 try {
     Test-ConfiguredDistroReachesWslExeForEveryProxyVerb
 } finally {

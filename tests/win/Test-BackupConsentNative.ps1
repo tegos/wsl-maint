@@ -30,7 +30,7 @@ $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 try {
     $script:FakeDir = New-FakeNativeExe
 } catch {
-    [Console]::Out.WriteLine("  SKIP Test-BackupConsentNative.ps1: cannot compile the fake exe ($_)")
+    [Console]::Out.WriteLine("  SKIP Test-BackupConsentNative.ps1: cannot build or run the fake exe ($_)")
     Write-AssertSummary
     exit 0
 }

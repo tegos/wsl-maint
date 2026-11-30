@@ -46,16 +46,29 @@ public static class FakeExe {
 }
 '@
 
-# Compiles the fake into a fresh temp dir as wsl.exe and returns the dir.
-# Throws if the in-box compiler is unavailable, after removing the dir; callers
-# turn that into a skip, not a failure.
+# Compiles the fake into a fresh temp dir as wsl.exe, runs it once, and
+# returns the dir. Throws if the in-box compiler is unavailable, or if the
+# compiled exe is not allowed to start (Smart App Control / WDAC blocks a
+# fresh unsigned exe: "An Application Control policy has blocked this file"),
+# after removing the dir; callers turn that into a skip, not a failure.
+# Without the probe a blocked fake read as every native test failing.
 function New-FakeNativeExe {
     $dir = New-TestDir 'fake-exe'
+    $exe = Join-Path $dir 'wsl.exe'
+    $prevScript = $env:FAKE_EXE_SCRIPT
+    $prevMarker = $env:FAKE_EXE_MARKER
     try {
-        Add-Type -TypeDefinition $script:FakeExeSource -OutputAssembly (Join-Path $dir 'wsl.exe') -OutputType ConsoleApplication
+        Add-Type -TypeDefinition $script:FakeExeSource -OutputAssembly $exe -OutputType ConsoleApplication
+        $env:FAKE_EXE_SCRIPT = ''
+        $env:FAKE_EXE_MARKER = ''
+        & $exe | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "the fake exe exited $LASTEXITCODE on its probe run" }
     } catch {
         Remove-TestDir $dir
         throw
+    } finally {
+        $env:FAKE_EXE_SCRIPT = $prevScript
+        $env:FAKE_EXE_MARKER = $prevMarker
     }
     $dir
 }
