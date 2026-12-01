@@ -38,6 +38,23 @@ for bad in abc 12abc -5 " "; do
   assert_contains "$err" "[warn]" "non-numeric lastrun '$bad' is warned about"
 done
 
+# a leading zero must not read as octal ("08: value too great for base")
+for old in 08 0999 00; do
+  state_set "lastrun.clean" "$old"
+  err=$( (state_is_stale clean 7; echo "rc=$?") 2>&1 )
+  assert_eq "rc=0" "$err" "leading-zero lastrun '$old' is an old timestamp, stale, no error"
+done
+state_set "lastrun.clean" "0$(date +%s)"
+assert_fails "state_is_stale clean 7" "leading-zero recent lastrun is not stale"
+
+# a future or overflowing value would make --if-stale skip forever
+for bad in "$(( $(date +%s) + 86400 ))" 99999999999999999999; do
+  state_set "lastrun.clean" "$bad"
+  err=$( (state_is_stale clean 7; echo "rc=$?") 2>&1 )
+  assert_contains "$err" "rc=0" "future/overflow lastrun '$bad' counts as stale"
+  assert_contains "$err" "[warn]" "future/overflow lastrun '$bad' is warned about"
+done
+
 # audit table
 mkdir -p "$TMP/cache/junk"
 head -c 4096 /dev/zero > "$TMP/cache/junk/blob"

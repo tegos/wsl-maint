@@ -44,6 +44,17 @@ state_is_stale() {
       echo "[warn] $(state_file): lastrun.$name is not a timestamp ($last), treating as stale" >&2
       return 0 ;;
   esac
+  # Base 10 explicitly: a leading zero ("08") would otherwise read as octal
+  # and abort with "value too great for base". Strip the zeros first so the
+  # length check below sees the real magnitude.
+  last=${last#"${last%%[!0]*}"}
+  last=${last:-0}
   now=$(date +%s)
-  [ $(( now - last )) -ge $(( days * 86400 )) ]
+  # More than 18 digits wraps 64-bit arithmetic; a future value never ages.
+  # Either one would make --if-stale skip forever, so treat it as stale.
+  if [ ${#last} -gt 18 ] || [ $(( 10#$last )) -gt "$now" ]; then
+    echo "[warn] $(state_file): lastrun.$name is in the future ($last), treating as stale" >&2
+    return 0
+  fi
+  [ $(( now - 10#$last )) -ge $(( days * 86400 )) ]
 }
