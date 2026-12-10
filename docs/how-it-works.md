@@ -172,7 +172,9 @@ Safety rules:
 3. **Measure each target again**: freed is what is no longer on disk.
 
 The estimate is not the result: a target can be refused (guard), half deleted, or a vacuum
-skipped (no sudo). Dry runs print `would free:`, real runs print `freed:`.
+skipped (no sudo). Dry runs print `would free:`, real runs print `freed:`. A target a
+running process holds open is kept with a warning, in a dry run too, so `would free:`
+leaves it out as `freed:` would.
 
 Every size is disk usage (the blocks a path occupies, `du --block-size=1`), not
 apparent size: a sparse journal counts what it holds, a tree of tiny files counts its

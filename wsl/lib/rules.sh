@@ -359,7 +359,8 @@ _is_held() {
 # Sets RULE_ESTIMATE (before) and RULE_FREED (what actually left the disk).
 # A rule with nothing to free prints nothing and deletes nothing. Otherwise it
 # logs "PATH POLICY frees N" and prints each action indented. Under DRY_RUN the
-# actions are only announced and RULE_FREED is 0.
+# actions are only announced and RULE_FREED is what the run would free: the
+# estimate less any target a process holds, which a real run keeps too.
 #
 # Freed is counted per target, size before minus whatever is still there
 # after, never the estimate: a target safe_rm refuses, or one rm only half
@@ -380,6 +381,7 @@ rule_run() {
   if [ "$policy" = "vacuum" ]; then
     if [ "$DRY_RUN" = "1" ]; then
       echo "  DRY journalctl --vacuum-size=$arg"
+      RULE_FREED="$RULE_ESTIMATE"
     # Probe with the real command, never with `sudo -n true`. A sudoers grant
     # written the way it should be -- NOPASSWD for this one journalctl
     # invocation and nothing else -- does not permit `true`, so probing `true`
@@ -406,10 +408,9 @@ rule_run() {
   # allocated until the process lets go, so size-after reads 0 and the target
   # would count as freed while nothing left the disk. Such a target is kept
   # with a warning instead; the next run frees it once the process is gone.
-  # One /proc scan per rule, not per target.
-  if [ "$DRY_RUN" != "1" ]; then
-    held=$(_held_paths "$(readlink -f -- "$path")") || blind=" (processes of other users could not be checked)"
-  fi
+  # One /proc scan per rule, not per target. A dry run checks too, so its
+  # would-free leaves the same targets out.
+  held=$(_held_paths "$(readlink -f -- "$path")") || blind=" (processes of other users could not be checked)"
 
   for i in "${!plan_targets[@]}"; do
     t="${plan_targets[$i]}"
@@ -421,7 +422,10 @@ rule_run() {
     # final command's, so a refusal mid-rule used to read as success. The pipe
     # only indents; pipefail carries safe_rm's status through it.
     safe_rm "$t" | sed 's/^/  /' || rc=1
-    [ "$DRY_RUN" = "1" ] && continue
+    if [ "$DRY_RUN" = "1" ]; then
+      RULE_FREED=$((RULE_FREED + plan_sizes[i]))
+      continue
+    fi
     after=$(dir_bytes "$t")
     [ "$after" -ge "${plan_sizes[$i]}" ] || RULE_FREED=$((RULE_FREED + plan_sizes[i] - after))
   done

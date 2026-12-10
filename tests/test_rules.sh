@@ -508,7 +508,8 @@ DRY_RUN=1
 rr_out=$(rule_run "$TMP/rr" purge - 2>&1; echo "freed=$RULE_FREED est=$RULE_ESTIMATE")
 assert_contains "$rr_out" "  DRY $TMP/rr/a" "dry rule_run announces each target indented"
 assert_contains "$rr_out" "frees 4.0M" "rule_run logs the rule's estimate"
-assert_contains "$rr_out" "freed=0 " "a dry run frees nothing"
+assert_ok "printf '%s' \"\$rr_out\" | grep -qE 'freed=([0-9]+) est=\1\$'" \
+  "a dry run's RULE_FREED is what it would free: the whole estimate when nothing is held"
 assert_ok "[ -d \"$TMP/rr/a\" ]" "dry rule_run leaves the targets"
 
 DRY_RUN=0
@@ -575,9 +576,20 @@ for _ in $(seq 50); do
   [ "$(readlink "/proc/$HELD_PID/fd/3" 2>/dev/null)" = "$TMP/rr-held/a/blob" ] && break
   sleep 0.1
 done
+# A dry run keeps the held target out the same way, so its would-free is what
+# the real run below frees.
+DRY_RUN=1
+rr_out=$(rule_run "$TMP/rr-held" purge - 2>"$TMP/rr-held-dry.err"; echo "rc=$? freed=$RULE_FREED")
+rr_dry=$(echo "$rr_out" | sed -n 's/.*freed=//p')
+assert_contains "$rr_out" "rc=0 " "held-open dry run: a kept target does not fail the rule"
+assert_contains "$rr_out" "DRY $TMP/rr-held/b" "held-open dry run: the free sibling is announced"
+assert_fails "printf '%s' \"\$rr_out\" | grep -q 'DRY $TMP/rr-held/a'" "held-open dry run: the held target is not announced"
+assert_contains "$(cat "$TMP/rr-held-dry.err")" "kept $TMP/rr-held/a" "held-open dry run: the held target is warned about"
+assert_ok "[ -e \"$TMP/rr-held/b/blob\" ]" "held-open dry run: nothing is deleted"
 DRY_RUN=0
 rr_out=$(rule_run "$TMP/rr-held" purge - 2>"$TMP/rr-held.err"; echo "rc=$? freed=$RULE_FREED")
 rr_freed=$(echo "$rr_out" | sed -n 's/.*freed=//p')
+assert_eq "$rr_freed" "$rr_dry" "held-open: the dry run's would-free equals what the real run frees"
 assert_ok "[ -e \"$TMP/rr-held/a/blob\" ]" "held-open: the held target is kept"
 assert_fails "[ -e \"$TMP/rr-held/b\" ]" "held-open: the free sibling is removed"
 assert_ok "[ \"$rr_freed\" -ge 2097152 ] && [ \"$rr_freed\" -lt 3145728 ]" \
