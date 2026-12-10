@@ -31,10 +31,15 @@ human() {
   numfmt --to=iec --format='%.1f' "$b" 2>/dev/null || echo "${b}B"
 }
 
+# dir_bytes PATH -- disk usage of PATH in bytes: the blocks it occupies, not
+# its apparent size. `du -b` implies --apparent-size, which counted a sparse
+# journal at its full length and a tree of tiny files at a fraction of what it
+# holds on disk. Estimate, freed, audit SIZE and the saved size.* baselines
+# all come from here, so they stay comparable with each other.
 dir_bytes() {
   local p="$1" out
   [ -e "$p" ] || { echo 0; return 0; }
-  out=$(du -sxb "$p" 2>/dev/null | cut -f1)
+  out=$(du -sx --block-size=1 "$p" 2>/dev/null | cut -f1)
   case "$out" in
     ''|*[!0-9]*) echo 0 ;;
     *) echo "$out" ;;
