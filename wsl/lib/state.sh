@@ -34,16 +34,17 @@ state_mark_run() {
 
 # state_last_run NAME -- epoch seconds of NAME's last recorded run, in base
 # 10. Returns 1 when there is no record, 2 (after a warning) when the record
-# is unusable; callers treat both as "never run".
+# is unusable. state_is_stale treats both as never run; audit shows 1 as
+# "never ran" and 2 as "unknown".
 state_last_run() {
   local name="$1" last now
   last=$(state_get "lastrun.$name")
   [ -n "$last" ] || return 1
   # A hand-edited or truncated value would otherwise abort under set -u on
-  # every run; treat it as never run so the next run rewrites it.
+  # every run; report it unusable (2), and --if-stale runs, which rewrites it.
   case "$last" in
     *[!0-9]*)
-      echo "[warn] $(state_file): lastrun.$name is not a timestamp ($last), treating as stale" >&2
+      echo "[warn] $(state_file): lastrun.$name is not a timestamp ($last), ignored" >&2
       return 2 ;;
   esac
   # Base 10 explicitly: a leading zero ("08") would otherwise read as octal
@@ -53,9 +54,9 @@ state_last_run() {
   last=${last:-0}
   now=$(date +%s)
   # More than 18 digits wraps 64-bit arithmetic; a future value never ages.
-  # Either one would make --if-stale skip forever, so treat it as stale.
+  # Either one would make --if-stale skip forever, so report it unusable too.
   if [ ${#last} -gt 18 ] || [ $(( 10#$last )) -gt "$now" ]; then
-    echo "[warn] $(state_file): lastrun.$name is in the future ($last), treating as stale" >&2
+    echo "[warn] $(state_file): lastrun.$name is in the future ($last), ignored" >&2
     return 2
   fi
   echo $(( 10#$last ))

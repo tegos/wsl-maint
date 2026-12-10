@@ -157,6 +157,9 @@ for bad in abc "$(( $(date +%s) + 86400 ))" 99999999999999999999; do
   assert_eq "0" "$rc" "unusable lastrun.clean '$bad': audit exits 0"
   assert_ok "printf '%s' \"\$out\" | grep -q '^clean last ran: unknown'" "unusable lastrun.clean '$bad' shows as unknown"
   assert_contains "$out" "[warn] $STATE_FILE: lastrun.clean" "unusable lastrun.clean '$bad' is warned about"
+  # The state module's warning is shared with --if-stale; it must not claim a
+  # treatment the audit does not apply.
+  assert_fails "printf '%s' \"\$out\" | grep -q 'treating as stale'" "unusable lastrun.clean '$bad': the warning does not say stale"
 done
 rm -f "$STATE_FILE"
 
