@@ -236,9 +236,9 @@ maint.bat compact" when C: free is below `compact_warn_free` or slack is above
 measure is shown as unknown and never warns; that includes C: when `/mnt/c` is not
 mounted (on the same device as `/`), where `df` would report the distro's free space.
 
-A rule whose scan failed shows `?` in WOULD-FREE, is left out of TOTAL (then
-"TOTAL (partial)"), and makes `audit` exit 1 after printing everything, as a failed
-rule makes `clean` exit 1.
+A rule whose scan failed shows `?` in WOULD-FREE and delta, is left out of both TOTAL
+columns (then "TOTAL (partial)"), and makes `audit` exit 1 after printing everything, as a
+failed rule makes `clean` exit 1.
 
 ### State
 

@@ -199,9 +199,13 @@ if [ "$(id -u)" -ne 0 ]; then
   assert_eq "1" "$rc" "a failed scan makes audit exit 1, as clean does"
   row=$(printf '%s\n' "$out" | grep "^$TMP/locked ")
   assert_eq "?" "$(printf '%s' "$row" | awk '{print $4}')" "the failed rule's WOULD-FREE is ?, not 0"
+  assert_eq "?" "$(printf '%s' "$row" | awk '{print $5}')" "the failed rule's delta is ?, not a partial walk against the baseline"
   good=$(printf '%s\n' "$out" | grep "^$TMP/cache " | awk '{print $4}')
   total=$(printf '%s\n' "$out" | grep '^TOTAL' | awk '{print $NF}')
   assert_eq "$good" "$total" "TOTAL WOULD-FREE leaves the failed rule out"
+  good_size=$(printf '%s\n' "$out" | grep "^$TMP/cache " | awk '{print $3}')
+  total_size=$(printf '%s\n' "$out" | grep '^TOTAL' | awk '{print $(NF-1)}')
+  assert_eq "$good_size" "$total_size" "TOTAL SIZE leaves the failed rule out"
   assert_ok "printf '%s' \"\$out\" | grep -q '^TOTAL (partial)'" "TOTAL is marked partial"
   assert_contains "$out" "excludes 1 rule(s) not scanned" "the partial TOTAL says what it leaves out"
   assert_contains "$out" "C: free" "the footer still prints after a failed scan"
