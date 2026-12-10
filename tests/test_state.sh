@@ -7,10 +7,19 @@ cd "$(dirname "$0")"
 . ../wsl/lib/browsers.sh
 . ../wsl/lib/state.sh
 . ../wsl/lib/audit.sh
+. ../wsl/lib/config.sh
+. ../wsl/lib/space.sh
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export STATE_FILE="$TMP/state"
+# The audit footer looks for the distro's vhdx: never ask the real registry
+# or glob the real C: drive (test_audit.sh covers the footer).
+export SPACE_REG=no-such-reg.exe SPACE_DISTRO_VHDX_GLOB="$TMP/no-vhdx/*.vhdx"
+# Nor list the real /tmp (test_audit.sh covers that listing).
+export MAINT_TMP_ROOT="$TMP/no-tmp"
+# Nor df the real C: drive: the footer reads C: free under MAINT_MNT_BASE.
+export MAINT_MNT_BASE="$TMP/mnt"
 
 assert_eq "" "$(state_get missing)" "unset key is empty"
 state_set foo 123
@@ -66,6 +75,7 @@ out=$(audit_run "$TMP/rules.conf")
 assert_contains "$out" "$TMP/cache" "audit lists the path"
 assert_contains "$out" "purge" "audit lists the policy"
 assert_contains "$out" "TOTAL" "audit prints a total row"
+assert_contains "$out" "$TMP/mnt/c" "audit footer reads C: from the fixture mount"
 
 # first run: no previous measurement, so the data row's delta column
 # must carry the "-" placeholder, not a computed value.

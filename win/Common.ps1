@@ -2,6 +2,16 @@
 
 $script:MaintRepoRoot = Split-Path -Parent $PSScriptRoot
 
+function Test-MaintWholeNumber {
+    # $Value is a whole number from $Min to $Max. The length is checked before
+    # the cast, leading zeros aside, so a value too big for Int64 fails here,
+    # not with a cast error. wsl/lib/config.sh applies the same rule.
+    param([string]$Value, [int64]$Min, [int64]$Max)
+    if ($Value -notmatch '^[0-9]+$') { return $false }
+    if ($Value.TrimStart('0').Length -gt ([string]$Max).Length) { return $false }
+    return ([int64]$Value -ge $Min -and [int64]$Value -le $Max)
+}
+
 function Get-MaintConfig {
     # Reads maint.conf (repo root, or $env:WSL_MAINT_CONFIG) as DATA: one
     # `key = value` per line, `#` comment lines and blank lines skipped, the
@@ -68,11 +78,7 @@ function Get-MaintConfig {
                 # Feeds Select-Object -Skip in retention: 0 would delete every
                 # archive, the one just made included.
                 if ($value -ne '') {
-                    # Length checked before the cast, leading zeros aside, so a
-                    # value too big for Int64 gets this message, not a cast error.
-                    # wsl/lib/config.sh applies the same rule.
-                    $digits = $value.TrimStart('0')
-                    if ($value -notmatch '^[0-9]+$' -or $digits.Length -gt 4 -or [int64]$value -lt 1 -or [int64]$value -gt 1000) {
+                    if (-not (Test-MaintWholeNumber $value 1 1000)) {
                         throw "${at}: keep must be a whole number from 1 to 1000, got: $value"
                     }
                     $cfg.Keep = [int]$value
@@ -84,8 +90,7 @@ function Get-MaintConfig {
                 # keep, length before the cast; wsl/lib/config.sh applies the
                 # same rule and message.
                 if ($value -ne '') {
-                    $digits = $value.TrimStart('0')
-                    if ($value -notmatch '^[0-9]+$' -or $digits.Length -gt 4 -or [int64]$value -lt 1 -or [int64]$value -gt 3650) {
+                    if (-not (Test-MaintWholeNumber $value 1 3650)) {
                         throw "${at}: winclean_age must be a whole number from 1 to 3650, got: $value"
                     }
                     $cfg.WinCleanAge = [int]$value
@@ -120,6 +125,16 @@ function Get-MaintConfig {
                 }
             }
             'pw_scan_roots_extra' { }
+            { $_ -ceq 'compact_warn_free' -or $_ -ceq 'compact_warn_slack' } {
+                # The audit footer's limits in whole GiB, 0 = never warn. Used
+                # by the WSL side only, validated here with the same rule and
+                # message as wsl/lib/config.sh: length before any cast.
+                if ($value -ne '') {
+                    if (-not (Test-MaintWholeNumber $value 0 9999)) {
+                        throw "${at}: $key must be a whole number of GiB from 0 to 9999, got: $value"
+                    }
+                }
+            }
             default { throw "${at}: unknown key '$key'" }
         }
     }

@@ -43,3 +43,14 @@ assert_contains() {
       ;;
   esac
 }
+
+# fill_target DIR BYTES -- create DIR holding one blob, sized so DIR occupies
+# exactly BYTES on disk. Sizes are disk usage, which counts the directory's own
+# block too, so a bare `head -c 1M` blob makes a 1.0039M target that reads as
+# 1.1M. BYTES must be a multiple of the filesystem block size.
+fill_target() {
+  local dir="$1" bytes="$2" blk
+  mkdir -p "$dir"
+  blk=$(du -s --block-size=1 "$dir" | cut -f1)
+  head -c $((bytes - blk)) /dev/zero > "$dir/blob"
+}

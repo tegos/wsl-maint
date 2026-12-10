@@ -167,12 +167,21 @@ Safety rules:
 
 ### clean: counting what was freed
 
-1. List each rule's targets once and size each one (the estimate).
+1. List each rule's targets once, set aside any a running process holds open, and size
+   the rest (the estimate).
 2. Delete them.
 3. **Measure each target again**: freed is what is no longer on disk.
 
-The estimate is not the result: a target can be refused (guard), half deleted, or a vacuum
-skipped (no sudo). Dry runs print `would free:`, real runs print `freed:`.
+A target a running process holds open is kept with a warning, in a dry run too, and is
+never in the estimate: `audit` WOULD-FREE, the per-rule "frees N" line, `would free:` and
+`freed:` all leave it out. The estimate is still not the result: a target can be refused
+(guard), half deleted, or a vacuum skipped (no sudo). Dry runs print `would free:`, real
+runs print `freed:`. A dry run leaves a refused target out of `would free:` too; the
+per-rule "frees N" line, printed before the guard runs, still counts it.
+
+Every size is disk usage (the blocks a path occupies, `du --block-size=1`), not
+apparent size: a sparse journal counts what it holds, a tree of tiny files counts its
+blocks. Estimate, freed, `audit` SIZE and the saved sizes all use the same measure.
 
 ### docker
 
@@ -208,9 +217,34 @@ from `df /`, so for a distro other than the running one it shows as unknown.
 frees only vhdx blocks that are entirely unused, and ext4 leaves free space scattered
 across partly used ones. On a 61 GB disk with 13 GB slack, one compact returned 4 GB.
 
+### audit /tmp listing
+
+Between the rule table and the footer `audit` lists the five biggest top-level entries
+in `/tmp` owned by you, by disk usage (`du -x`, and an entry that is itself a mount
+point, such as `.X11-unix`, is skipped). It is a listing only: no rule covers `/tmp`,
+so live sockets and session dirs (`claude-1000`, `tmux-1000`) are never at risk, and
+what to delete there is your call.
+
+### audit footer
+
+Under the rule table `audit` prints free space on C: (`df` on `/mnt/c`), the distro's
+slack (the same disk lookup and arithmetic as the `space` line above), used and free
+inside the distro, and how many days ago `clean` last ran (`lastrun.clean`; "never ran"
+without a record, "unknown" with a warning for an unusable one). It warns "run
+maint.bat compact" when C: free is below `compact_warn_free` or slack is above
+`compact_warn_slack` (maint.conf, whole GiB, 0 turns a warning off). A value it cannot
+measure is shown as unknown and never warns; that includes C: when `/mnt/c` is not
+mounted (on the same device as `/`), where `df` would report the distro's free space.
+
+A rule whose scan failed shows `?` in WOULD-FREE and delta, is left out of both TOTAL
+columns (then "TOTAL (partial)"), and makes `audit` exit 1 after printing everything, as a
+failed rule makes `clean` exit 1.
+
 ### State
 
-`logs/.state` holds `key=value` pairs: sizes for the `audit` delta and `lastrun.clean` /
+`logs/.state` holds `key=value` pairs: sizes for the `audit` delta (every plain
+`audit` records them, except for a rule it could not scan; `audit --no-record` leaves
+them as they were) and `lastrun.clean` /
 `lastrun.docker` for `--if-stale`. A failed run does not write `lastrun`, so
 `--if-stale` does not count it.
 

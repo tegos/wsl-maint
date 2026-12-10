@@ -58,8 +58,8 @@ rm -f "$TMP/vacuumed"
 
 # Case 2: a protected target inside a rule is refused, so its bytes are not free.
 mkdir -p "$TMP/pr/a" "$TMP/pr/b"
-head -c 1048576 /dev/zero > "$TMP/pr/a/blob"
-head -c 3145728 /dev/zero > "$TMP/pr/b/blob"
+fill_target "$TMP/pr/a" 1048576
+fill_target "$TMP/pr/b" 3145728
 printf '%s purge - yes\n' "$TMP/pr" > "$TMP/pr.conf"
 
 # Save the real protected list once; every fixture override below restores it.
@@ -67,8 +67,8 @@ REAL_PATTERNS=("${PROTECTED_PATTERNS[@]}")
 PROTECTED_PATTERNS=("$TMP/pr/b")
 DRY_RUN=1
 out=$(clean_run "$TMP/pr.conf" 0 2>/dev/null)
-assert_eq "would free: 4.0M" "$(freed_line "$out")" \
-  "dry-run still reports the estimate for the whole rule"
+assert_eq "would free: 1.0M" "$(freed_line "$out")" \
+  "dry-run leaves a refused target out of would free, as the real run does"
 
 DRY_RUN=0
 out=$(clean_run "$TMP/pr.conf" 0 2>/dev/null)
@@ -81,8 +81,8 @@ assert_contains "${PROTECTED_PATTERNS[*]}" "$_MAINT_HOME/.ssh" "real protected l
 
 # Positive control: nothing refused, so the whole estimate is reclaimed.
 mkdir -p "$TMP/ok/a" "$TMP/ok/b"
-head -c 1048576 /dev/zero > "$TMP/ok/a/blob"
-head -c 3145728 /dev/zero > "$TMP/ok/b/blob"
+fill_target "$TMP/ok/a" 1048576
+fill_target "$TMP/ok/b" 3145728
 printf '%s purge - yes\n' "$TMP/ok" > "$TMP/ok.conf"
 out=$(clean_run "$TMP/ok.conf" 0 2>/dev/null)
 assert_eq "freed: 4.0M" "$(freed_line "$out")" \
@@ -90,7 +90,7 @@ assert_eq "freed: 4.0M" "$(freed_line "$out")" \
 
 # --- auto=no rules stay out unless manual mode is asked for ---
 mkdir -p "$TMP/man/x"
-head -c 1048576 /dev/zero > "$TMP/man/x/blob"
+fill_target "$TMP/man/x" 1048576
 printf '%s purge - no\n' "$TMP/man" > "$TMP/man.conf"
 DRY_RUN=1
 out=$(clean_run "$TMP/man.conf" 0 2>/dev/null)
@@ -146,8 +146,8 @@ DRY_RUN=1
 # refusal aborting the loop under set -e; that still holds -- the failure is
 # recorded and reported after the summary instead of thrown away.
 mkdir -p "$TMP/fail/a" "$TMP/fail/b"
-head -c 1048576 /dev/zero > "$TMP/fail/a/blob"
-head -c 1048576 /dev/zero > "$TMP/fail/b/blob"
+fill_target "$TMP/fail/a" 1048576
+fill_target "$TMP/fail/b" 1048576
 printf '%s purge - yes\n' "$TMP/fail" > "$TMP/fail.conf"
 PROTECTED_PATTERNS=("$TMP/fail/b")
 DRY_RUN=0
@@ -160,7 +160,7 @@ assert_contains "${PROTECTED_PATTERNS[*]}" "$_MAINT_HOME/.ssh" "real protected l
 
 # Positive control: the same shape with nothing refused exits 0.
 mkdir -p "$TMP/pass/a"
-head -c 1048576 /dev/zero > "$TMP/pass/a/blob"
+fill_target "$TMP/pass/a" 1048576
 printf '%s purge - yes\n' "$TMP/pass" > "$TMP/pass.conf"
 assert_ok "clean_run \"$TMP/pass.conf\" 0 >/dev/null 2>&1" "an unobstructed run exits 0"
 

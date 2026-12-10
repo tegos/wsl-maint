@@ -7,6 +7,13 @@ MAINT=../wsl/maint
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export STATE_FILE="$TMP/state"
+# Every audit here ends in the footer's vhdx lookup: never ask the real
+# registry or glob the real C: drive (test_audit.sh covers the footer).
+export SPACE_REG=no-such-reg.exe SPACE_DISTRO_VHDX_GLOB="$TMP/no-vhdx/*.vhdx"
+# Nor list the real /tmp (test_audit.sh covers that listing).
+export MAINT_TMP_ROOT="$TMP/no-tmp"
+# Nor df the real C: drive: the footer reads C: free under MAINT_MNT_BASE.
+export MAINT_MNT_BASE="$TMP/mnt"
 
 # Hermetic: this file runs real (non-dry) cleans. Only --rules keeps them on
 # the fixture, so if that ever broke, the repo rules.conf would hit the real
@@ -51,6 +58,7 @@ assert_eq "2" "$rc" "removed --sessions flag exits 2"
 
 out=$("$MAINT" audit --rules "$TMP/rules.conf" 2>&1)
 assert_contains "$out" "TOTAL" "audit runs"
+assert_contains "$out" "$TMP/mnt/c" "audit footer reads C: from the fixture mount"
 
 # dry-run changes nothing, and records no run: `--if-stale` after a dry run
 # must still clean (a look with --dry-run used to be able to suppress the
@@ -193,10 +201,21 @@ for bad in 'winclean_age = 0' 'winclean_age = abc' 'winclean_age = 3651' 'wincle
   assert_eq "2" "$rc" "rejected: $bad"
   assert_contains "$err" "$TMP/bad-val.conf:1: winclean_age must be a whole number from 1 to 3650, got: ${bad#winclean_age = }" "file:line message for: $bad"
 done
-printf 'keep = 1000\ndistro = Ubuntu-22.04_x\nwinclean_age = 03650\n' > "$TMP/good-val.conf"
+# compact_warn_free / compact_warn_slack: whole GiB, 0 (never warn) to 9999,
+# same rule and message as Common.ps1.
+for key in compact_warn_free compact_warn_slack; do
+  for v in abc -1 2.5 15G 10000 99999999999999999999999; do
+    printf '%s = %s\n' "$key" "$v" > "$TMP/bad-val.conf"
+    rc=0
+    err=$("$MAINT" audit --config "$TMP/bad-val.conf" --rules "$TMP/rules.conf" 2>&1) || rc=$?
+    assert_eq "2" "$rc" "rejected: $key = $v"
+    assert_contains "$err" "$TMP/bad-val.conf:1: $key must be a whole number of GiB from 0 to 9999, got: $v" "file:line message for: $key = $v"
+  done
+done
+printf 'keep = 1000\ndistro = Ubuntu-22.04_x\nwinclean_age = 03650\ncompact_warn_free = 0\ncompact_warn_slack = 09999\n' > "$TMP/good-val.conf"
 rc=0
 "$MAINT" audit --config "$TMP/good-val.conf" --rules "$TMP/rules.conf" >/dev/null 2>&1 || rc=$?
-assert_eq "0" "$rc" "keep = 1000, winclean_age = 03650 and a dotted, dashed distro are accepted"
+assert_eq "0" "$rc" "keep = 1000, winclean_age = 03650, compact_warn_* = 0 / 09999 and a dotted, dashed distro are accepted"
 # winclean_extra: used and validated by the Windows half only (Common.ps1),
 # but a known key here, or a maint.conf that sets it would stop every verb.
 printf 'winclean_extra = Vendor\\App\\Cache\\*.tmp|Other-updater\\*.zip\n' > "$TMP/extra.conf"
@@ -224,7 +243,7 @@ assert_contains "$out" "--config" "help documents --config"
 rc=0
 err=$("$MAINT" verify --config ../maint.conf.example 2>&1) || rc=$?
 assert_contains "$err" "set backup_root in ../maint.conf.example" "maint.conf.example parses and leaves backup_root unset"
-for key in distro backup_root keep winclean_age winclean_extra docker_guard_extra docker_named_volumes pw_scan_roots_extra; do
+for key in distro backup_root keep winclean_age winclean_extra docker_guard_extra docker_named_volumes pw_scan_roots_extra compact_warn_free compact_warn_slack; do
   assert_ok "grep -q '^$key =' ../maint.conf.example" "maint.conf.example lists $key"
 done
 
@@ -390,6 +409,38 @@ rc=0; out=$(HOME="$TMP/cvhome" "$MAINT" clean --dry-run --all 2>&1) || rc=$?
 assert_eq "0" "$rc" "clean --dry-run --all exits 0"
 assert_contains "$out" "DRY $CV/1.0.0" "clean --all still prunes old claude versions"
 
+
+# --- shipped rules.conf: huggingface ages each model, Trash is opt-in ---
+# Regression: the age rule sat on ~/.cache/huggingface, so its top-level
+# entries were `hub` (every model as one entry: one model in use kept all the
+# old ones) and `token` (the HF login, deleted once 60 days old). The rule now
+# sits on the hub dir. The Trash had no rule at all; it gets an auto=no purge.
+# Runs the repo rules.conf under the fixture HOME, sudo and journalctl faked.
+hf="$HOME/.cache/huggingface"
+trash="$HOME/.local/share/Trash"
+mkdir -p "$hf/hub/models--old/blobs" "$hf/hub/models--fresh/blobs" "$trash/files/doc" "$trash/info"
+head -c 2048 /dev/zero > "$hf/hub/models--old/blobs/w"
+head -c 2048 /dev/zero > "$hf/hub/models--fresh/blobs/w"
+printf 'hf_secret\n' > "$hf/token"
+head -c 2048 /dev/zero > "$trash/files/doc/blob"
+printf '[Trash Info]\n' > "$trash/info/doc.trashinfo"
+find "$hf/hub/models--old" "$hf/token" -exec touch -d '2020-01-01' {} +
+
+# Each run must exit 0: a crash before any rule ran would pass the "leaves
+# alone" and "keeps" checks below.
+rc=0; "$MAINT" clean --rules ../rules.conf >/dev/null 2>&1 || rc=$?
+assert_eq "0" "$rc" "shipped rules: plain clean exits 0"
+assert_ok "[ -f \"$trash/files/doc/blob\" ]" "shipped rules: plain clean leaves the Trash"
+rc=0; out=$("$MAINT" audit --no-record --rules ../rules.conf 2>&1) || rc=$?
+assert_eq "0" "$rc" "shipped rules: audit exits 0"
+assert_contains "$out" ".local/share/Trash" "shipped rules: audit lists the Trash rule"
+rc=0; "$MAINT" clean --all --rules ../rules.conf >/dev/null 2>&1 || rc=$?
+assert_eq "0" "$rc" "shipped rules: clean --all exits 0"
+assert_ok "[ -f \"$hf/token\" ]" "shipped rules: clean --all keeps an old huggingface token"
+assert_fails "[ -e \"$hf/hub/models--old\" ]" "shipped rules: clean --all removes an old model under hub"
+assert_ok "[ -f \"$hf/hub/models--fresh/blobs/w\" ]" "shipped rules: clean --all keeps a fresh model under hub"
+assert_fails "[ -e \"$trash/files\" ]" "shipped rules: clean --all empties the Trash"
+rm -rf "$HOME/.cache" "$HOME/.local"
 
 # --- exit code is the contract between the halves (docs/how-it-works.md) ---
 # Usage errors exit 2, not just "non-zero"; Invoke-Wsl throws on any non-zero
