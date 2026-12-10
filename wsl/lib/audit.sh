@@ -2,10 +2,13 @@
 # Usage table across all configured rules. Sourced, never executed directly.
 set -uo pipefail
 
-# audit_run RULES_FILE -- non-zero if the rules file could not be read.
+# audit_run RULES_FILE [RECORD] -- non-zero if the rules file could not be
+# read or any rule's scan failed. RECORD 0 leaves the saved size.* baselines
+# untouched (audit --no-record); the default 1 records them.
 audit_run() {
-  local rules_file="$1"
-  local path policy arg auto size freed prev delta_s diff total_size=0 total_freed=0 parsed
+  local rules_file="$1" record="${2:-1}"
+  local path policy arg auto size freed freed_s prev delta_s diff total_size=0 total_freed=0 parsed
+  local failures=0 total_label=TOTAL
 
   # Read the file before printing a header. `done < <(rules_parse ...)` hid the
   # parser's exit status, so `audit --rules /typo` printed an empty table and
@@ -19,9 +22,17 @@ audit_run() {
   while IFS='|' read -r path policy arg auto; do
     [ -n "$path" ] || continue
     size=$(dir_bytes "$path")
-    # A failed walk has already warned and leaves RULE_ESTIMATE at 0.
-    rule_estimate "$path" "$policy" "$arg" || true
-    freed="$RULE_ESTIMATE"
+    # A failed walk has already warned. Its RULE_ESTIMATE of 0 is unknown, not
+    # "nothing to free": shown as ?, left out of TOTAL, and counted for the
+    # exit status, as clean counts a failed rule.
+    if rule_estimate "$path" "$policy" "$arg"; then
+      freed="$RULE_ESTIMATE"
+      freed_s=$(human "$freed")
+    else
+      freed=0
+      freed_s="?"
+      failures=$((failures + 1))
+    fi
     prev=$(state_get "size.$path")
     if [ -n "$prev" ]; then
       diff=$(( size - prev ))
@@ -37,17 +48,28 @@ audit_run() {
     else
       delta_s="-"
     fi
-    state_set "size.$path" "$size"
+    [ "$record" = "0" ] || state_set "size.$path" "$size"
     total_size=$(( total_size + size ))
     total_freed=$(( total_freed + freed ))
     printf '%-42s %-12s %8s %10s %10s %5s\n' \
-      "${path/#$HOME/\~}" "$policy" "$(human "$size")" "$(human "$freed")" "$delta_s" "$auto"
+      "${path/#$HOME/\~}" "$policy" "$(human "$size")" "$freed_s" "$delta_s" "$auto"
   done <<< "$parsed"
 
   printf '%.0s-' {1..92}; echo
-  printf '%-42s %-12s %8s %10s\n' TOTAL "" "$(human "$total_size")" "$(human "$total_freed")"
+  [ "$failures" -eq 0 ] || total_label="TOTAL (partial)"
+  printf '%-42s %-12s %8s %10s\n' "$total_label" "" "$(human "$total_size")" "$(human "$total_freed")"
+  if [ "$failures" -gt 0 ]; then
+    echo "WOULD-FREE excludes $failures rule(s) not scanned (? above)"
+  fi
   echo
   audit_footer
+
+  # After the footer, so a failed scan never hides C: free or the compact
+  # warning; non-zero so a script or maint.ps1 sees it, like clean.
+  if [ "$failures" -gt 0 ]; then
+    log_err "$failures rule(s) could not be scanned"
+    return 1
+  fi
 }
 
 # df_field PATH FIELD -- one `df -B1 --output` field of PATH in bytes, or
@@ -93,7 +115,14 @@ audit_footer() {
   local last rc=0
   last=$(state_last_run clean) || rc=$?
   case "$rc" in
-    0) echo "clean last ran $(( ($(date +%s) - last) / 86400 )) days ago" ;;
+    0)
+      local days=$(( ($(date +%s) - last) / 86400 ))
+      if [ "$days" -eq 1 ]; then
+        echo "clean last ran 1 day ago"
+      else
+        echo "clean last ran $days days ago"
+      fi
+      ;;
     1) echo "clean never ran" ;;
     *) echo "clean last ran: unknown (lastrun.clean in $(state_file) is unusable)" ;;
   esac

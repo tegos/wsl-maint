@@ -123,6 +123,9 @@ assert_ok "printf '%s' \"\$out\" | grep -q '^clean never ran'" "no record: clean
 printf 'lastrun.clean=%s\n' "$(( $(date +%s) - 3 * 86400 - 60 ))" > "$STATE_FILE"
 out=$(audit)
 assert_ok "printf '%s' \"\$out\" | grep -q '^clean last ran 3 days ago'" "a record 3 days old"
+printf 'lastrun.clean=%s\n' "$(( $(date +%s) - 86400 - 60 ))" > "$STATE_FILE"
+out=$(audit)
+assert_ok "printf '%s' \"\$out\" | grep -q '^clean last ran 1 day ago'" "a record 1 day old is 1 day, not 1 days"
 printf 'lastrun.clean=%s\n' "$(( $(date +%s) - 60 ))" > "$STATE_FILE"
 out=$(audit)
 assert_ok "printf '%s' \"\$out\" | grep -q '^clean last ran 0 days ago'" "a record from today"
@@ -158,5 +161,48 @@ printf 'compact_warn_free =\ncompact_warn_slack =\n' > "$TMP/limits.conf"
 out=$(audit --config "$TMP/limits.conf")
 assert_contains "$out" "below compact_warn_free (15G)" "an empty compact_warn_free means the default"
 assert_contains "$out" "above compact_warn_slack (20G)" "an empty compact_warn_slack means the default"
+
+# --- a failed scan: `?`, left out of TOTAL, non-zero exit like clean ---
+# A purge root the walk cannot read fails its rule; the readable rule still
+# counts. Root reads everything, so the fixture means nothing there.
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$TMP/locked/y"
+  head -c 4096 /dev/zero > "$TMP/locked/y/blob"
+  printf '%s purge - yes\n%s purge - yes\n' "$TMP/cache" "$TMP/locked" > "$TMP/fail.rules"
+  chmod 000 "$TMP/locked"
+  rc=0; out=$("$MAINT" audit --rules "$TMP/fail.rules" 2>&1) || rc=$?
+  chmod 755 "$TMP/locked"
+  assert_eq "1" "$rc" "a failed scan makes audit exit 1, as clean does"
+  row=$(printf '%s\n' "$out" | grep "^$TMP/locked ")
+  assert_eq "?" "$(printf '%s' "$row" | awk '{print $4}')" "the failed rule's WOULD-FREE is ?, not 0"
+  good=$(printf '%s\n' "$out" | grep "^$TMP/cache " | awk '{print $4}')
+  total=$(printf '%s\n' "$out" | grep '^TOTAL' | awk '{print $NF}')
+  assert_eq "$good" "$total" "TOTAL WOULD-FREE leaves the failed rule out"
+  assert_ok "printf '%s' \"\$out\" | grep -q '^TOTAL (partial)'" "TOTAL is marked partial"
+  assert_contains "$out" "excludes 1 rule(s) not scanned" "the partial TOTAL says what it leaves out"
+  assert_contains "$out" "C: free" "the footer still prints after a failed scan"
+  rc=0; out=$(audit) || rc=$?
+  assert_eq "0" "$rc" "every rule scanned: audit exits 0"
+  assert_fails "printf '%s' \"\$out\" | grep -q 'partial'" "every rule scanned: TOTAL is not partial"
+fi
+
+# --- --no-record leaves the saved sizes alone ---
+rm -f "$STATE_FILE"
+rc=0; out=$(audit --no-record) || rc=$?
+assert_eq "0" "$rc" "audit --no-record is accepted and exits 0"
+assert_contains "$out" "TOTAL" "audit --no-record still prints the table"
+assert_fails "grep -q '^size\.' \"$STATE_FILE\" 2>/dev/null" "audit --no-record writes no size.* baseline"
+audit >/dev/null
+before=$(grep "^size\.$TMP/cache=" "$STATE_FILE")
+assert_ok "[ -n \"\$before\" ]" "plain audit records size.*"
+head -c 65536 /dev/urandom > "$TMP/cache/x/grow"
+audit --no-record >/dev/null
+assert_eq "$before" "$(grep "^size\.$TMP/cache=" "$STATE_FILE")" "audit --no-record keeps the old baseline"
+out=$(audit)
+assert_fails "printf '%s\n' \"\$out\" | grep \"^$TMP/cache \" | grep -q ' +0 '" "the next plain audit still shows the growth as delta"
+rm -f "$TMP/cache/x/grow" "$STATE_FILE"
+help=$("$MAINT" help)
+assert_contains "$help" "--no-record" "help documents --no-record"
+assert_contains "$help" "records" "help says plain audit records sizes"
 
 echo RESULT $ASSERT_PASS $ASSERT_FAIL

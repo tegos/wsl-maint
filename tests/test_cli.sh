@@ -423,7 +423,7 @@ find "$hf/hub/models--old" "$hf/token" -exec touch -d '2020-01-01' {} +
 
 "$MAINT" clean --rules ../rules.conf >/dev/null 2>&1
 assert_ok "[ -f \"$trash/files/doc/blob\" ]" "shipped rules: plain clean leaves the Trash"
-out=$("$MAINT" audit --rules ../rules.conf 2>&1) || true
+out=$("$MAINT" audit --no-record --rules ../rules.conf 2>&1) || true
 assert_contains "$out" ".local/share/Trash" "shipped rules: audit lists the Trash rule"
 "$MAINT" clean --all --rules ../rules.conf >/dev/null 2>&1
 assert_ok "[ -f \"$hf/token\" ]" "shipped rules: clean --all keeps an old huggingface token"

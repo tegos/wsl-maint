@@ -222,9 +222,14 @@ maint.bat compact" when C: free is below `compact_warn_free` or slack is above
 `compact_warn_slack` (maint.conf, whole GiB, 0 turns a warning off). A value it cannot
 measure is shown as unknown and never warns.
 
+A rule whose scan failed shows `?` in WOULD-FREE, is left out of TOTAL (then
+"TOTAL (partial)"), and makes `audit` exit 1 after printing everything, as a failed
+rule makes `clean` exit 1.
+
 ### State
 
-`logs/.state` holds `key=value` pairs: sizes for the `audit` delta and `lastrun.clean` /
+`logs/.state` holds `key=value` pairs: sizes for the `audit` delta (every plain
+`audit` records them; `audit --no-record` leaves them as they were) and `lastrun.clean` /
 `lastrun.docker` for `--if-stale`. A failed run does not write `lastrun`, so
 `--if-stale` does not count it.
 
