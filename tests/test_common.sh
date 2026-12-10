@@ -17,6 +17,26 @@ head -c 4096 /dev/zero > "$TMP/data/f"
   && ASSERT_PASS=$((ASSERT_PASS + 1)) \
   || { ASSERT_FAIL=$((ASSERT_FAIL + 1)); echo "  FAIL dir_bytes counted $(dir_bytes "$TMP/data")" >&2; }
 
+# Sizes are disk usage, not apparent size: a sparse file (a journal) holding
+# 64M of length but almost no blocks counts by its blocks. Apparent sizing
+# reported the 64M.
+mkdir -p "$TMP/sparse"
+truncate -s 64M "$TMP/sparse/journal"
+sp=$(dir_bytes "$TMP/sparse")
+[ "$sp" -lt 1048576 ] \
+  && ASSERT_PASS=$((ASSERT_PASS + 1)) \
+  || { ASSERT_FAIL=$((ASSERT_FAIL + 1)); echo "  FAIL dir_bytes on a sparse 64M file: expected disk usage under 1M, got $sp" >&2; }
+
+# And a tree of tiny files counts by the blocks it occupies: 32 one-byte files
+# take at least 32 blocks of 512 bytes, where apparent sizing said ~32 bytes
+# plus the directory.
+mkdir -p "$TMP/tiny"
+for n in $(seq 1 32); do printf x > "$TMP/tiny/f$n"; done
+tn=$(dir_bytes "$TMP/tiny")
+[ "$tn" -ge $((32 * 512)) ] \
+  && ASSERT_PASS=$((ASSERT_PASS + 1)) \
+  || { ASSERT_FAIL=$((ASSERT_FAIL + 1)); echo "  FAIL dir_bytes on 32 one-byte files: expected at least 16K on disk, got $tn" >&2; }
+
 # Regression: du's pipeline can exit non-zero on a permission-denied
 # subdirectory while still printing a partial total on stdout. Under
 # pipefail that used to also trigger a stale `|| echo 0` fallback,
