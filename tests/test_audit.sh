@@ -57,6 +57,9 @@ truncate -s $(( 15 * G )) "$TMP/vhdx/ext4.vhdx"
 
 : > "$TMP/empty.conf"
 export WSL_MAINT_CONFIG="$TMP/empty.conf"
+# The /tmp listing reads a fixture, never the real /tmp.
+mkdir -p "$TMP/tmp"
+export MAINT_TMP_ROOT="$TMP/tmp"
 
 audit() { "$MAINT" audit --rules "$TMP/rules.conf" "$@" 2>&1; }
 
@@ -204,5 +207,49 @@ rm -f "$TMP/cache/x/grow" "$STATE_FILE"
 help=$("$MAINT" help)
 assert_contains "$help" "--no-record" "help documents --no-record"
 assert_contains "$help" "records" "help says plain audit records sizes"
+
+# --- the biggest of the user's own /tmp entries: listed, never deleted ---
+# Seven entries, each a different size on disk; only the top 5 are shown,
+# biggest first, sized like every other size here (disk usage).
+K=$(( 64 * 1024 ))
+fill_target "$TMP/tmp/venv-a" $(( 8 * K ))
+fill_target "$TMP/tmp/venv-b" $(( 7 * K ))
+fill_target "$TMP/tmp/.hidden-c" $(( 6 * K ))
+fill_target "$TMP/tmp/d" $(( 5 * K ))
+fill_target "$TMP/tmp/e" $(( 4 * K ))
+fill_target "$TMP/tmp/small-f" $(( 2 * K ))
+head -c 4096 /dev/zero > "$TMP/tmp/small-g.log"
+# Apparent 1G, no blocks: by apparent size it would top the list.
+truncate -s "$G" "$TMP/tmp/sparse.img"
+before=$(cd "$TMP/tmp" && find . | sort)
+rc=0; out=$(audit) || rc=$?
+assert_eq "0" "$rc" "audit with a /tmp listing exits 0"
+sect=$(printf '%s\n' "$out" | sed -n '/^== biggest of yours in /,/^$/p')
+assert_contains "$sect" "== biggest of yours in $TMP/tmp" "the section names the /tmp root it read"
+rows=$(printf '%s\n' "$sect" | grep -c "  $TMP/tmp/")
+assert_eq "5" "$rows" "the listing is capped at 5 entries"
+assert_eq "$TMP/tmp/venv-a" "$(printf '%s\n' "$sect" | grep "  $TMP/tmp/" | head -n 1 | awk '{print $2}')" "biggest entry first"
+assert_ok "printf '%s\n' \"\$sect\" | grep -q '^ *512.0K  $TMP/tmp/venv-a\$'" "sizes are disk usage (8 x 64K = 512.0K)"
+assert_ok "printf '%s\n' \"\$sect\" | grep -q '  $TMP/tmp/.hidden-c\$'" "dot entries count"
+assert_fails "printf '%s\n' \"\$sect\" | grep -q 'sparse.img'" "a sparse file is ranked by its blocks, not its length"
+assert_fails "printf '%s\n' \"\$sect\" | grep -q 'small-'" "entries past the top 5 are left out"
+assert_eq "$before" "$(cd "$TMP/tmp" && find . | sort)" "audit deletes nothing in /tmp"
+rm -f "$TMP/tmp/sparse.img"
+
+# Another user's entry (root only: chown needs it) is not the user's to see.
+if [ "$(id -u)" -eq 0 ]; then
+  fill_target "$TMP/tmp/theirs" $(( 32 * K ))
+  chown 65534 "$TMP/tmp/theirs"
+  out=$(audit)
+  assert_fails "printf '%s\n' \"\$out\" | grep -q '  $TMP/tmp/theirs\$'" "an entry owned by someone else is not listed"
+  rm -rf "$TMP/tmp/theirs"
+fi
+
+mkdir -p "$TMP/tmp-empty"
+out=$(MAINT_TMP_ROOT="$TMP/tmp-empty" audit)
+assert_contains "$out" "nothing of yours" "an empty /tmp says so"
+rc=0; out=$(MAINT_TMP_ROOT="$TMP/no-such-tmp" audit) || rc=$?
+assert_eq "0" "$rc" "an unreadable /tmp root does not fail audit"
+assert_contains "$out" "C: free" "an unreadable /tmp root still prints the footer"
 
 echo RESULT $ASSERT_PASS $ASSERT_FAIL

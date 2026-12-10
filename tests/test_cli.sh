@@ -10,6 +10,8 @@ export STATE_FILE="$TMP/state"
 # Every audit here ends in the footer's vhdx lookup: never ask the real
 # registry or glob the real C: drive (test_audit.sh covers the footer).
 export SPACE_REG=no-such-reg.exe SPACE_DISTRO_VHDX_GLOB="$TMP/no-vhdx/*.vhdx"
+# Nor list the real /tmp (test_audit.sh covers that listing).
+export MAINT_TMP_ROOT="$TMP/no-tmp"
 
 # Hermetic: this file runs real (non-dry) cleans. Only --rules keeps them on
 # the fixture, so if that ever broke, the repo rules.conf would hit the real

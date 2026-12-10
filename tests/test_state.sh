@@ -16,6 +16,8 @@ export STATE_FILE="$TMP/state"
 # The audit footer looks for the distro's vhdx: never ask the real registry
 # or glob the real C: drive (test_audit.sh covers the footer).
 export SPACE_REG=no-such-reg.exe SPACE_DISTRO_VHDX_GLOB="$TMP/no-vhdx/*.vhdx"
+# Nor list the real /tmp (test_audit.sh covers that listing).
+export MAINT_TMP_ROOT="$TMP/no-tmp"
 
 assert_eq "" "$(state_get missing)" "unset key is empty"
 state_set foo 123

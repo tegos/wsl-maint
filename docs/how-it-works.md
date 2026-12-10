@@ -212,6 +212,14 @@ from `df /`, so for a distro other than the running one it shows as unknown.
 frees only vhdx blocks that are entirely unused, and ext4 leaves free space scattered
 across partly used ones. On a 61 GB disk with 13 GB slack, one compact returned 4 GB.
 
+### audit /tmp listing
+
+Between the rule table and the footer `audit` lists the five biggest top-level entries
+in `/tmp` owned by you, by disk usage (`du -x`, and an entry that is itself a mount
+point, such as `.X11-unix`, is skipped). It is a listing only: no rule covers `/tmp`,
+so live sockets and session dirs (`claude-1000`, `tmux-1000`) are never at risk, and
+what to delete there is your call.
+
 ### audit footer
 
 Under the rule table `audit` prints free space on C: (`df` on `/mnt/c`), the distro's

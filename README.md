@@ -130,6 +130,7 @@ you started from. Logs go to `logs\maint-*.log`.
 
 ```text
 maint audit              per-rule size, what each rule would free, change since last audit;
+                         your 5 biggest /tmp entries (listed only, never cleaned);
                          C: free, distro slack, last clean, "run maint.bat compact" warning;
                          records the sizes as the next audit's baseline; exits 1 when a
                          rule could not be scanned (WOULD-FREE shows ?)

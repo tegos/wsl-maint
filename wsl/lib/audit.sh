@@ -62,6 +62,7 @@ audit_run() {
     echo "WOULD-FREE excludes $failures rule(s) not scanned (? above)"
   fi
   echo
+  audit_tmp
   audit_footer
 
   # After the footer, so a failed scan never hides C: free or the compact
@@ -70,6 +71,38 @@ audit_run() {
     log_err "$failures rule(s) could not be scanned"
     return 1
   fi
+}
+
+# audit_tmp -- the user's own biggest top-level entries in /tmp, by disk usage.
+# Read-only: no rule covers /tmp, so live sockets and session dirs
+# (claude-1000, tmux-1000) are never at risk, yet a pile of venvs is visible.
+# An entry on another filesystem (a mount point such as .X11-unix) is skipped,
+# and du -x never crosses into one further down. MAINT_TMP_ROOT is a test
+# seam, independent of TMPDIR.
+AUDIT_TMP_TOP=5
+audit_tmp() {
+  local root="${MAINT_TMP_ROOT:-/tmp}" dev rows b p
+  echo "== biggest of yours in $root (top $AUDIT_TMP_TOP; read-only, no rule cleans here)"
+  if ! dev=$(stat -c %d -- "$root" 2>/dev/null); then
+    echo "  unknown (cannot read $root)"
+    echo
+    return 0
+  fi
+  # `|| true`: head closing early SIGPIPEs sort, and maint runs under set -e.
+  # An entry that vanishes mid-walk is simply not listed.
+  rows=$(find "$root" -mindepth 1 -maxdepth 1 -user "$(id -u)" -print0 2>/dev/null \
+    | while IFS= read -r -d '' p; do
+        [ "$(stat -c %d -- "$p" 2>/dev/null)" = "$dev" ] || continue
+        printf '%s\t%s\n' "$(dir_bytes "$p")" "$p"
+      done | sort -rn | head -n "$AUDIT_TMP_TOP" || true)
+  if [ -z "$rows" ]; then
+    echo "  nothing of yours"
+  else
+    while IFS=$'\t' read -r b p; do
+      printf '%9s  %s\n' "$(human "$b")" "$p"
+    done <<< "$rows"
+  fi
+  echo
 }
 
 # df_field PATH FIELD -- one `df -B1 --output` field of PATH in bytes, or
