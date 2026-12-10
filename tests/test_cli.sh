@@ -391,6 +391,33 @@ assert_eq "0" "$rc" "clean --dry-run --all exits 0"
 assert_contains "$out" "DRY $CV/1.0.0" "clean --all still prunes old claude versions"
 
 
+# --- shipped rules.conf: huggingface ages each model, Trash is opt-in ---
+# Regression: the age rule sat on ~/.cache/huggingface, so its top-level
+# entries were `hub` (every model as one entry: one model in use kept all the
+# old ones) and `token` (the HF login, deleted once 60 days old). The rule now
+# sits on the hub dir. The Trash had no rule at all; it gets an auto=no purge.
+# Runs the repo rules.conf under the fixture HOME, sudo and journalctl faked.
+hf="$HOME/.cache/huggingface"
+trash="$HOME/.local/share/Trash"
+mkdir -p "$hf/hub/models--old/blobs" "$hf/hub/models--fresh/blobs" "$trash/files/doc" "$trash/info"
+head -c 2048 /dev/zero > "$hf/hub/models--old/blobs/w"
+head -c 2048 /dev/zero > "$hf/hub/models--fresh/blobs/w"
+printf 'hf_secret\n' > "$hf/token"
+head -c 2048 /dev/zero > "$trash/files/doc/blob"
+printf '[Trash Info]\n' > "$trash/info/doc.trashinfo"
+find "$hf/hub/models--old" "$hf/token" -exec touch -d '2020-01-01' {} +
+
+"$MAINT" clean --rules ../rules.conf >/dev/null 2>&1
+assert_ok "[ -f \"$trash/files/doc/blob\" ]" "shipped rules: plain clean leaves the Trash"
+out=$("$MAINT" audit --rules ../rules.conf 2>&1) || true
+assert_contains "$out" ".local/share/Trash" "shipped rules: audit lists the Trash rule"
+"$MAINT" clean --all --rules ../rules.conf >/dev/null 2>&1
+assert_ok "[ -f \"$hf/token\" ]" "shipped rules: clean --all keeps an old huggingface token"
+assert_fails "[ -e \"$hf/hub/models--old\" ]" "shipped rules: clean --all removes an old model under hub"
+assert_ok "[ -f \"$hf/hub/models--fresh/blobs/w\" ]" "shipped rules: clean --all keeps a fresh model under hub"
+assert_fails "[ -e \"$trash/files\" ]" "shipped rules: clean --all empties the Trash"
+rm -rf "$HOME/.cache" "$HOME/.local"
+
 # --- exit code is the contract between the halves (docs/how-it-works.md) ---
 # Usage errors exit 2, not just "non-zero"; Invoke-Wsl throws on any non-zero
 # so a 1 would still throw, but README documents 2 for usage/config errors.
