@@ -4,11 +4,12 @@ set -uo pipefail
 
 # audit_run RULES_FILE [RECORD] -- non-zero if the rules file could not be
 # read or any rule's scan failed. RECORD 0 leaves the saved size.* baselines
-# untouched (audit --no-record); the default 1 records them.
+# untouched (audit --no-record); the default 1 records them, except for a
+# rule whose scan failed.
 audit_run() {
   local rules_file="$1" record="${2:-1}"
   local path policy arg auto size freed freed_s prev delta_s diff total_size=0 total_freed=0 parsed
-  local failures=0 total_label=TOTAL
+  local failures=0 total_label=TOTAL scanned
 
   # Read the file before printing a header. `done < <(rules_parse ...)` hid the
   # parser's exit status, so `audit --rules /typo` printed an empty table and
@@ -26,9 +27,11 @@ audit_run() {
     # "nothing to free": shown as ?, left out of TOTAL, and counted for the
     # exit status, as clean counts a failed rule.
     if rule_estimate "$path" "$policy" "$arg"; then
+      scanned=1
       freed="$RULE_ESTIMATE"
       freed_s=$(human "$freed")
     else
+      scanned=0
       freed=0
       freed_s="?"
       failures=$((failures + 1))
@@ -48,7 +51,10 @@ audit_run() {
     else
       delta_s="-"
     fi
-    [ "$record" = "0" ] || state_set "size.$path" "$size"
+    # A failed scan's size is a partial walk: keep the previous baseline.
+    if [ "$record" = "1" ] && [ "$scanned" = "1" ]; then
+      state_set "size.$path" "$size"
+    fi
     total_size=$(( total_size + size ))
     total_freed=$(( total_freed + freed ))
     printf '%-42s %-12s %8s %10s %10s %5s\n' \

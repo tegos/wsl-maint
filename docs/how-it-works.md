@@ -238,7 +238,8 @@ rule makes `clean` exit 1.
 ### State
 
 `logs/.state` holds `key=value` pairs: sizes for the `audit` delta (every plain
-`audit` records them; `audit --no-record` leaves them as they were) and `lastrun.clean` /
+`audit` records them, except for a rule it could not scan; `audit --no-record` leaves
+them as they were) and `lastrun.clean` /
 `lastrun.docker` for `--if-stale`. A failed run does not write `lastrun`, so
 `--if-stale` does not count it.
 

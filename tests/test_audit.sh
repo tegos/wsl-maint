@@ -185,9 +185,14 @@ if [ "$(id -u)" -ne 0 ]; then
   mkdir -p "$TMP/locked/y"
   head -c 4096 /dev/zero > "$TMP/locked/y/blob"
   printf '%s purge - yes\n%s purge - yes\n' "$TMP/cache" "$TMP/locked" > "$TMP/fail.rules"
+  # A readable run first records the locked rule's baseline.
+  "$MAINT" audit --rules "$TMP/fail.rules" >/dev/null 2>&1
+  before=$(grep "^size\.$TMP/locked=" "$STATE_FILE")
   chmod 000 "$TMP/locked"
   rc=0; out=$("$MAINT" audit --rules "$TMP/fail.rules" 2>&1) || rc=$?
   chmod 755 "$TMP/locked"
+  assert_ok "[ -n \"\$before\" ]" "a readable audit records the locked rule's size"
+  assert_eq "$before" "$(grep "^size\.$TMP/locked=" "$STATE_FILE")" "a failed scan keeps the rule's previous size baseline"
   assert_eq "1" "$rc" "a failed scan makes audit exit 1, as clean does"
   row=$(printf '%s\n' "$out" | grep "^$TMP/locked ")
   assert_eq "?" "$(printf '%s' "$row" | awk '{print $4}')" "the failed rule's WOULD-FREE is ?, not 0"
