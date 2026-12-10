@@ -212,6 +212,16 @@ from `df /`, so for a distro other than the running one it shows as unknown.
 frees only vhdx blocks that are entirely unused, and ext4 leaves free space scattered
 across partly used ones. On a 61 GB disk with 13 GB slack, one compact returned 4 GB.
 
+### audit footer
+
+Under the rule table `audit` prints free space on C: (`df` on `/mnt/c`), the distro's
+slack (the same disk lookup and arithmetic as the `space` line above), used and free
+inside the distro, and how many days ago `clean` last ran (`lastrun.clean`; "never ran"
+without a record, "unknown" with a warning for an unusable one). It warns "run
+maint.bat compact" when C: free is below `compact_warn_free` or slack is above
+`compact_warn_slack` (maint.conf, whole GiB, 0 turns a warning off). A value it cannot
+measure is shown as unknown and never warns.
+
 ### State
 
 `logs/.state` holds `key=value` pairs: sizes for the `audit` delta and `lastrun.clean` /

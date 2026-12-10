@@ -199,6 +199,22 @@ function Test-GetMaintConfigRejectsBadValues {
     Invoke-WithConfig -Lines @('winclean_age = 1') -Script {
         Assert-Eq 1 (Get-MaintConfig).WinCleanAge 'winclean_age = 1 is accepted'
     }
+    # compact_warn_free / compact_warn_slack: read by the WSL side only (the
+    # audit footer), validated here with the same rule and message as
+    # wsl/lib/config.sh, so one bad maint.conf stops both halves alike.
+    foreach ($key in @('compact_warn_free', 'compact_warn_slack')) {
+        foreach ($bad in @('abc', '-1', '2.5', '15G', '10000', '99999999999999999999999')) {
+            Invoke-WithConfig -Lines @("$key = $bad") -Script {
+                param($file)
+                Assert-Contains "$(Get-ConfigError)" "${file}:1: $key must be a whole number of GiB from 0 to 9999, got: $bad" "rejected: $key = $bad"
+            }
+        }
+        foreach ($good in @('0', '09999', '15', '')) {
+            Invoke-WithConfig -Lines @("$key = $good") -Script {
+                Assert-Null (Get-ConfigError) "accepted: $key = $good"
+            }
+        }
+    }
     # winclean_extra patterns are walked under %LOCALAPPDATA% and what they
     # match is deleted, so anything that could name a path outside it, or a
     # pattern that is not one, stops the load before winclean runs.

@@ -32,17 +32,19 @@ state_mark_run() {
   state_set "lastrun.$1" "$(date +%s)"
 }
 
-# state_is_stale NAME DAYS -> 0 when older than DAYS or never run
-state_is_stale() {
-  local name="$1" days="$2" last now
+# state_last_run NAME -- epoch seconds of NAME's last recorded run, in base
+# 10. Returns 1 when there is no record, 2 (after a warning) when the record
+# is unusable; callers treat both as "never run".
+state_last_run() {
+  local name="$1" last now
   last=$(state_get "lastrun.$name")
-  [ -n "$last" ] || return 0
+  [ -n "$last" ] || return 1
   # A hand-edited or truncated value would otherwise abort under set -u on
   # every run; treat it as never run so the next run rewrites it.
   case "$last" in
     *[!0-9]*)
       echo "[warn] $(state_file): lastrun.$name is not a timestamp ($last), treating as stale" >&2
-      return 0 ;;
+      return 2 ;;
   esac
   # Base 10 explicitly: a leading zero ("08") would otherwise read as octal
   # and abort with "value too great for base". Strip the zeros first so the
@@ -54,7 +56,14 @@ state_is_stale() {
   # Either one would make --if-stale skip forever, so treat it as stale.
   if [ ${#last} -gt 18 ] || [ $(( 10#$last )) -gt "$now" ]; then
     echo "[warn] $(state_file): lastrun.$name is in the future ($last), treating as stale" >&2
-    return 0
+    return 2
   fi
-  [ $(( now - 10#$last )) -ge $(( days * 86400 )) ]
+  echo $(( 10#$last ))
+}
+
+# state_is_stale NAME DAYS -> 0 when older than DAYS or never run
+state_is_stale() {
+  local name="$1" days="$2" last
+  last=$(state_last_run "$name") || return 0
+  [ $(( $(date +%s) - last )) -ge $(( days * 86400 )) ]
 }

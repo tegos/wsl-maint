@@ -112,12 +112,10 @@ space_distro_glob() {
   echo "${SPACE_DISTRO_VHDX_GLOB:-${MAINT_MNT_BASE:-/mnt}/c/Users/*/AppData/Local/Packages/*$1*/LocalState/ext4.vhdx}"
 }
 
-# space_distro_line DISTRO USED_BYTES -- the distro disk line, labelled with
-# the distro. Several matching disks are listed, not guessed between. USED
-# comes from `df /`, which measures the distro this runs in, so for another
-# distro's disk it is shown as unknown.
-space_distro_line() {
-  local distro="$1" used="$2" disks f n=0
+# space_distro_disks DISTRO -- every disk file that may be DISTRO's, one per
+# line: the registry's answer, else the glob. Empty when neither finds one.
+space_distro_disks() {
+  local distro="$1" disks f
   if ! disks=$(space_registry_disks "$distro"); then
     disks=""
     local had_nocase=0
@@ -129,6 +127,36 @@ space_distro_line() {
     [ "$had_nocase" = 1 ] || shopt -u nocaseglob
     disks="${disks%$'\n'}"
   fi
+  [ -z "$disks" ] || echo "$disks"
+}
+
+# space_used_applies DISTRO -- 0 when `df /` measures DISTRO's disk: it
+# measures the distro this runs in, so for another distro's disk the used
+# bytes are unknown.
+space_used_applies() {
+  [ -z "${WSL_DISTRO_NAME:-}" ] || [ "${WSL_DISTRO_NAME,,}" = "${1,,}" ]
+}
+
+# space_distro_slack DISTRO USED_BYTES -- slack bytes of DISTRO's disk (file
+# size minus USED, never negative), the number space_distro_line shows.
+# Non-zero when it cannot be known: no disk or more than one, USED empty or
+# not this distro's, the file size unreadable.
+space_distro_slack() {
+  local distro="$1" used="$2" disks size
+  [ -n "$used" ] && space_used_applies "$distro" || return 1
+  disks=$(space_distro_disks "$distro")
+  [ -n "$disks" ] && [ "$(grep -c '' <<< "$disks")" -eq 1 ] || return 1
+  size=$(stat -c %s "$disks" 2>/dev/null) || return 1
+  echo $(( size > used ? size - used : 0 ))
+}
+
+# space_distro_line DISTRO USED_BYTES -- the distro disk line, labelled with
+# the distro. Several matching disks are listed, not guessed between. USED
+# comes from `df /`, which measures the distro this runs in, so for another
+# distro's disk it is shown as unknown.
+space_distro_line() {
+  local distro="$1" used="$2" disks n=0
+  disks=$(space_distro_disks "$distro")
   [ -z "$disks" ] || n=$(grep -c '' <<< "$disks")
   if [ "$n" -eq 0 ]; then
     printf '%-8s %s\n' "$distro" "vhdx not found"
@@ -139,9 +167,7 @@ space_distro_line() {
     sed 's/^/           /' <<< "$disks"
     return 0
   fi
-  if [ -n "${WSL_DISTRO_NAME:-}" ] && [ "${WSL_DISTRO_NAME,,}" != "${distro,,}" ]; then
-    used=""
-  fi
+  space_used_applies "$distro" || used=""
   space_file_line "$distro" "$disks" "$used"
 }
 

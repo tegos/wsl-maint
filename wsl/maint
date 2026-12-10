@@ -35,7 +35,9 @@ wsl-maint - WSL side
 usage: maint <command> [flags]
 
 commands:
-  audit                 per-path usage, what each rule would free, delta since last audit
+  audit                 per-path usage, what each rule would free, delta since last audit;
+                        then C: free, distro slack, last clean, and a compact warning
+                        past compact_warn_free / compact_warn_slack (maint.conf)
   space                 what fills the vhdx files: top dirs, docker volumes/images
   clean                 apply rules marked auto=yes
   docker                prune build cache; anonymous dangling volumes too, after a y

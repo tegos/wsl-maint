@@ -120,6 +120,17 @@ function Get-MaintConfig {
                 }
             }
             'pw_scan_roots_extra' { }
+            { $_ -ceq 'compact_warn_free' -or $_ -ceq 'compact_warn_slack' } {
+                # The audit footer's limits in whole GiB, 0 = never warn. Used
+                # by the WSL side only, validated here with the same rule and
+                # message as wsl/lib/config.sh: length before any cast.
+                if ($value -ne '') {
+                    $digits = $value.TrimStart('0')
+                    if ($value -notmatch '^[0-9]+$' -or $digits.Length -gt 4) {
+                        throw "${at}: $key must be a whole number of GiB from 0 to 9999, got: $value"
+                    }
+                }
+            }
             default { throw "${at}: unknown key '$key'" }
         }
     }
