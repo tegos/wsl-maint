@@ -12,6 +12,8 @@ export STATE_FILE="$TMP/state"
 export SPACE_REG=no-such-reg.exe SPACE_DISTRO_VHDX_GLOB="$TMP/no-vhdx/*.vhdx"
 # Nor list the real /tmp (test_audit.sh covers that listing).
 export MAINT_TMP_ROOT="$TMP/no-tmp"
+# Nor df the real C: drive: the footer reads C: free under MAINT_MNT_BASE.
+export MAINT_MNT_BASE="$TMP/mnt"
 
 # Hermetic: this file runs real (non-dry) cleans. Only --rules keeps them on
 # the fixture, so if that ever broke, the repo rules.conf would hit the real
@@ -56,6 +58,7 @@ assert_eq "2" "$rc" "removed --sessions flag exits 2"
 
 out=$("$MAINT" audit --rules "$TMP/rules.conf" 2>&1)
 assert_contains "$out" "TOTAL" "audit runs"
+assert_contains "$out" "$TMP/mnt/c" "audit footer reads C: from the fixture mount"
 
 # dry-run changes nothing, and records no run: `--if-stale` after a dry run
 # must still clean (a look with --dry-run used to be able to suppress the
