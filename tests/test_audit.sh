@@ -141,4 +141,22 @@ for bad in abc "$(( $(date +%s) + 86400 ))" 99999999999999999999; do
 done
 rm -f "$STATE_FILE"
 
+# --- the limits come from maint.conf; 0 turns a warning off ---
+# Box: 40G free on C:, 5G slack.
+printf 'compact_warn_free = 50\n' > "$TMP/limits.conf"
+out=$(audit --config "$TMP/limits.conf")
+assert_contains "$out" "below compact_warn_free (50G)" "compact_warn_free = 50 warns at 40G free"
+printf 'compact_warn_slack = 4\n' > "$TMP/limits.conf"
+out=$(audit --config "$TMP/limits.conf")
+assert_contains "$out" "above compact_warn_slack (4G)" "compact_warn_slack = 4 warns at 5G slack"
+echo "0 $(( 1 * G ))" > "$TMP/df.c"
+truncate -s $(( 90 * G )) "$TMP/vhdx/ext4.vhdx"
+printf 'compact_warn_free = 0\ncompact_warn_slack = 0\n' > "$TMP/limits.conf"
+out=$(audit --config "$TMP/limits.conf")
+assert_fails "printf '%s' \"\$out\" | grep -q 'run maint.bat compact'" "0 turns both warnings off (1G free, 80G slack)"
+printf 'compact_warn_free =\ncompact_warn_slack =\n' > "$TMP/limits.conf"
+out=$(audit --config "$TMP/limits.conf")
+assert_contains "$out" "below compact_warn_free (15G)" "an empty compact_warn_free means the default"
+assert_contains "$out" "above compact_warn_slack (20G)" "an empty compact_warn_slack means the default"
+
 echo RESULT $ASSERT_PASS $ASSERT_FAIL

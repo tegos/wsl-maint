@@ -28,3 +28,9 @@ docker_named_volumes = no
 
 # Extra directories scanned for installed Playwright packages, :-separated WSL paths, added to the built-in $HOME roots. Each must exist: a missing one blocks the Playwright prune. Default: empty
 pw_scan_roots_extra =
+
+# `maint audit` warns "run maint.bat compact" when free space on C: drops below this many GiB. Whole GiB, 0 to 9999; 0 = never warn. Default: 15
+compact_warn_free = 15
+
+# `maint audit` warns "run maint.bat compact" when the distro's slack (vhdx file size minus data inside, what compact could return at most) is above this many GiB. Whole GiB, 0 to 9999; 0 = never warn. Default: 20
+compact_warn_slack = 20

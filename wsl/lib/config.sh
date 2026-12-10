@@ -10,7 +10,7 @@ set -uo pipefail
 
 # Every key either half reads. The bash half only uses some of them, but an
 # unknown key is an error here, so a key valid on Windows must be valid here.
-CONFIG_KEYS="distro backup_root keep winclean_age winclean_extra docker_guard_extra docker_named_volumes pw_scan_roots_extra"
+CONFIG_KEYS="distro backup_root keep winclean_age winclean_extra docker_guard_extra docker_named_volumes pw_scan_roots_extra compact_warn_free compact_warn_slack"
 
 # Defaults, overwritten by config_load. CFG_CONFIG_FILE is the file the values
 # came from (shown in messages that ask the user to set a key).
@@ -139,6 +139,25 @@ config_load() {
         esac
         ;;
       pw_scan_roots_extra) CFG_PW_SCAN_ROOTS_EXTRA="$value" ;;
+      compact_warn_free|compact_warn_slack)
+        # The audit footer's limits, in whole GiB; 0 turns the warning off.
+        # Checked like keep, length before arithmetic; Common.ps1 applies the
+        # same rule and message, so a typo does not silently drop the warning.
+        local gib
+        case "$value" in
+          *[!0-9]*) gib="" ;;
+          *) gib="${value#"${value%%[!0]*}"}"; gib="${gib:-0}" ;;
+        esac
+        if [ -z "$gib" ] || [ "${#gib}" -gt 4 ]; then
+          log_err "$file:$n: $key must be a whole number of GiB from 0 to 9999, got: $value"
+          return 2
+        fi
+        if [ "$key" = compact_warn_free ]; then
+          CFG_COMPACT_WARN_FREE="$((10#$gib))"
+        else
+          CFG_COMPACT_WARN_SLACK="$((10#$gib))"
+        fi
+        ;;
     esac
   done < "$file"
   return 0
