@@ -2,12 +2,13 @@
 # Usage table across all configured rules. Sourced, never executed directly.
 set -uo pipefail
 
-# audit_run RULES_FILE [RECORD] -- non-zero if the rules file could not be
-# read or any rule's scan failed. RECORD 0 leaves the saved size.* baselines
-# untouched (audit --no-record); the default 1 records them, except for a
-# rule whose scan failed.
+# audit_run RULES_FILE [--no-record] -- non-zero if the rules file could not
+# be read or any rule's scan failed. Records each rule's size as the next
+# delta baseline, except for a rule whose scan failed; --no-record leaves the
+# saved size.* baselines untouched.
 audit_run() {
-  local rules_file="$1" record="${2:-1}"
+  local rules_file="$1" record=1
+  [ "${2:-}" != "--no-record" ] || record=0
   local path policy arg auto size freed freed_s prev delta_s diff total_size=0 total_freed=0 parsed
   local failures=0 total_label=TOTAL scanned
 
@@ -52,7 +53,7 @@ audit_run() {
       delta_s="-"
     fi
     # A failed scan's size is a partial walk: keep the previous baseline.
-    if [ "$record" = "1" ] && [ "$scanned" = "1" ]; then
+    if [ "$record" -eq 1 ] && [ "$scanned" -eq 1 ]; then
       state_set "size.$path" "$size"
     fi
     total_size=$(( total_size + size ))
