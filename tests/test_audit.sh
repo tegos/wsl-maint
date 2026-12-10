@@ -52,6 +52,10 @@ echo "0 $(( 40 * G ))" > "$TMP/df.c"
 # sparse: its size is what counts, not the blocks it holds.
 export SPACE_REG=no-such-reg.exe WSL_DISTRO_NAME=Ubuntu MAINT_MNT_BASE="$TMP/mnt"
 export SPACE_DISTRO_VHDX_GLOB="$TMP/vhdx/*.vhdx"
+# The fixture C: lives under $TMP, on the same filesystem as / here. The
+# footer reads a C: dir on the root filesystem as not mounted; MAINT_ROOTFS
+# stands in for / and /proc is never the fixture's filesystem.
+export MAINT_ROOTFS=/proc
 mkdir -p "$TMP/vhdx"
 truncate -s $(( 15 * G )) "$TMP/vhdx/ext4.vhdx"
 
@@ -86,6 +90,15 @@ for bad in rc empty; do
   assert_fails "printf '%s' \"\$out\" | grep -q 'run maint.bat compact'" "unreadable C: ($bad): no compact warning"
   rm -f "$TMP/df.c.rc"; echo "0 $(( 40 * G ))" > "$TMP/df.c"
 done
+# C: not mounted: the empty mount dir sits on the distro's own disk, where df
+# would answer with the distro's free space and call it C:.
+echo "0 $(( 2 * G ))" > "$TMP/df.c"
+rc=0; out=$(MAINT_ROOTFS="$TMP" audit) || rc=$?
+assert_eq "0" "$rc" "C: not mounted: audit exits 0"
+assert_ok "printf '%s' \"\$out\" | grep -q '^C: free.*unknown'" "C: not mounted shows as unknown"
+assert_fails "printf '%s' \"\$out\" | grep -q '2.0G'" "C: not mounted: the root disk's free space is not shown as C:"
+assert_fails "printf '%s' \"\$out\" | grep -q 'run maint.bat compact'" "C: not mounted: no compact warning"
+echo "0 $(( 40 * G ))" > "$TMP/df.c"
 
 # --- slack: vhdx file size minus data used inside, same as `space` ---
 out=$(audit)

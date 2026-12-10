@@ -121,8 +121,16 @@ df_field() {
 # vhdx files live and what actually runs out, and the compact warning. A
 # value that cannot be measured is shown as unknown and never warns.
 audit_footer() {
-  local c_mount="${MAINT_MNT_BASE:-/mnt}/c" c_free distro used avail slack
-  if c_free=$(df_field "$c_mount" avail); then
+  local c_mount="${MAINT_MNT_BASE:-/mnt}/c" c_free c_dev root_dev distro used avail slack
+  # An unmounted C: is an empty dir on the distro's own disk, where df would
+  # report the distro's free space as C:. Same device check as audit_tmp;
+  # MAINT_ROOTFS is a test seam for /.
+  c_dev=$(stat -c %d -- "$c_mount" 2>/dev/null) || c_dev=""
+  root_dev=$(stat -c %d -- "${MAINT_ROOTFS:-/}" 2>/dev/null) || root_dev=""
+  if [ -n "$c_dev" ] && [ "$c_dev" = "$root_dev" ]; then
+    c_free=""
+    printf '%-12s %s\n' "C: free" "unknown ($c_mount is not mounted)"
+  elif c_free=$(df_field "$c_mount" avail); then
     printf '%-12s %s\n' "C: free" "$(human "$c_free")"
   else
     c_free=""

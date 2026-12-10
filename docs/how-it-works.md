@@ -228,7 +228,8 @@ inside the distro, and how many days ago `clean` last ran (`lastrun.clean`; "nev
 without a record, "unknown" with a warning for an unusable one). It warns "run
 maint.bat compact" when C: free is below `compact_warn_free` or slack is above
 `compact_warn_slack` (maint.conf, whole GiB, 0 turns a warning off). A value it cannot
-measure is shown as unknown and never warns.
+measure is shown as unknown and never warns; that includes C: when `/mnt/c` is not
+mounted (on the same device as `/`), where `df` would report the distro's free space.
 
 A rule whose scan failed shows `?` in WOULD-FREE, is left out of TOTAL (then
 "TOTAL (partial)"), and makes `audit` exit 1 after printing everything, as a failed
