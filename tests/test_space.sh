@@ -39,6 +39,15 @@ assert_fails "echo \"\$out\" | grep -qE '  $TMP/tree\$'" "root dir itself is not
 first=$(echo "$out" | sed -n 2p)
 assert_contains "$first" "/big" "largest first"
 
+# Disk usage, as every other size: a sparse file 1G long holds no blocks and
+# must not outrank the 300K dir it would beat by apparent size.
+mkdir -p "$TMP/tree/sparse"
+truncate -s 1073741824 "$TMP/tree/sparse/img"
+out=$(SPACE_TOP=1 space_top_dirs "$TMP/tree" 1)
+assert_contains "$(echo "$out" | sed -n 2p)" "/big" "a sparse dir is ranked by its blocks"
+assert_fails "echo \"\$out\" | grep -q '1.0G'" "a sparse file's length is not its size"
+rm -rf "$TMP/tree/sparse"
+
 # Regression: head closing early SIGPIPEs sort; under pipefail + set -e (as in
 # maint) that used to kill the whole report after the first table.
 rc=0

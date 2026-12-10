@@ -188,11 +188,13 @@ space_file_line() {
 # a SIGPIPE, pipefail turns that into a non-zero status, and `maint` runs
 # under set -e, so the report died after its first table.
 
-# space_top_dirs DIR DEPTH -- biggest directories under DIR, same filesystem.
+# space_top_dirs DIR DEPTH -- biggest directories under DIR, same filesystem,
+# by disk usage like dir_bytes (`du -b` is apparent size and ranked a sparse
+# file by its length).
 space_top_dirs() {
   local dir="$1" depth="$2"
   echo "== biggest under ${dir/#$HOME/\~} (depth $depth)"
-  du -xb -d "$depth" "$dir" 2>/dev/null \
+  du -x --block-size=1 -d "$depth" "$dir" 2>/dev/null \
     | awk -v root="$dir" '$2 != root' \
     | sort -rn | head -n "$SPACE_TOP" \
     | while IFS=$'\t' read -r b p; do
