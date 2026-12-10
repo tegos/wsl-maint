@@ -67,8 +67,8 @@ REAL_PATTERNS=("${PROTECTED_PATTERNS[@]}")
 PROTECTED_PATTERNS=("$TMP/pr/b")
 DRY_RUN=1
 out=$(clean_run "$TMP/pr.conf" 0 2>/dev/null)
-assert_eq "would free: 4.0M" "$(freed_line "$out")" \
-  "dry-run still reports the estimate for the whole rule"
+assert_eq "would free: 1.0M" "$(freed_line "$out")" \
+  "dry-run leaves a refused target out of would free, as the real run does"
 
 DRY_RUN=0
 out=$(clean_run "$TMP/pr.conf" 0 2>/dev/null)

@@ -375,7 +375,8 @@ _is_held() {
 # Sets RULE_ESTIMATE (before) and RULE_FREED (what actually left the disk).
 # A rule with nothing to free prints nothing and deletes nothing. Otherwise it
 # logs "PATH POLICY frees N" and prints each action indented. Under DRY_RUN the
-# actions are only announced and RULE_FREED is what the run would free. A
+# actions are only announced and RULE_FREED is what the run would free: a
+# target safe_rm refuses is not counted. A
 # target a process holds was planned out of the estimate and is kept with a
 # warning, in a dry run too.
 #
@@ -433,8 +434,13 @@ rule_run() {
     t="${plan_targets[$i]}"
     # `|| rc=1` on every target, not just the last: a loop's own status is its
     # final command's, so a refusal mid-rule used to read as success. The pipe
-    # only indents; pipefail carries safe_rm's status through it.
-    safe_rm "$t" | sed 's/^/  /' || rc=1
+    # only indents; pipefail carries safe_rm's status through it. A dry run
+    # counts a target only when safe_rm would delete it: one it refuses stays
+    # on disk in a real run too.
+    if ! safe_rm "$t" | sed 's/^/  /'; then
+      rc=1
+      [ "$DRY_RUN" != "1" ] || continue
+    fi
     if [ "$DRY_RUN" = "1" ]; then
       RULE_FREED=$((RULE_FREED + plan_sizes[i]))
       continue
