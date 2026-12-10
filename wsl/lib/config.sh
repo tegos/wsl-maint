@@ -23,6 +23,8 @@ config_defaults() {
   CFG_DOCKER_GUARD_EXTRA=""
   CFG_DOCKER_NAMED_VOLUMES="no"
   CFG_PW_SCAN_ROOTS_EXTRA=""
+  CFG_COMPACT_WARN_FREE="15"
+  CFG_COMPACT_WARN_SLACK="20"
 }
 config_defaults
 
