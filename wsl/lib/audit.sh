@@ -88,14 +88,17 @@ audit_tmp() {
     echo
     return 0
   fi
-  # `|| true`: head closing early SIGPIPEs sort, and maint runs under set -e.
-  # An entry that vanishes mid-walk is simply not listed.
-  rows=$(find "$root" -mindepth 1 -maxdepth 1 -user "$(id -u)" -print0 2>/dev/null \
+  # Only find's status counts: head closing early SIGPIPEs sort, which is
+  # harmless. A root find cannot list is unknown, not "nothing of yours". An
+  # entry that vanishes mid-walk is simply not listed (-ignore_readdir_race).
+  if ! rows=$(find "$root" -ignore_readdir_race -mindepth 1 -maxdepth 1 -user "$(id -u)" -print0 2>/dev/null \
     | while IFS= read -r -d '' p; do
         [ "$(stat -c %d -- "$p" 2>/dev/null)" = "$dev" ] || continue
         printf '%s\t%s\n' "$(dir_bytes "$p")" "$p"
-      done | sort -rn | head -n "$AUDIT_TMP_TOP" || true)
-  if [ -z "$rows" ]; then
+      done | sort -rn | head -n "$AUDIT_TMP_TOP"
+      [ "${PIPESTATUS[0]}" -eq 0 ]); then
+    echo "  unknown (cannot list $root)"
+  elif [ -z "$rows" ]; then
     echo "  nothing of yours"
   else
     while IFS=$'\t' read -r b p; do

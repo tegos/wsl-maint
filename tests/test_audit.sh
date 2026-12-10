@@ -264,5 +264,18 @@ assert_contains "$out" "nothing of yours" "an empty /tmp says so"
 rc=0; out=$(MAINT_TMP_ROOT="$TMP/no-such-tmp" audit) || rc=$?
 assert_eq "0" "$rc" "an unreadable /tmp root does not fail audit"
 assert_contains "$out" "C: free" "an unreadable /tmp root still prints the footer"
+# A root it can stat but not list: find fails. That is unknown, not "nothing
+# of yours". Root reads everything, so the fixture means nothing there.
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$TMP/tmp-locked"
+  fill_target "$TMP/tmp-locked/venv" $(( 8 * K ))
+  chmod 000 "$TMP/tmp-locked"
+  rc=0; out=$(MAINT_TMP_ROOT="$TMP/tmp-locked" audit) || rc=$?
+  chmod 755 "$TMP/tmp-locked"
+  sect=$(printf '%s\n' "$out" | sed -n '/^== biggest of yours in /,/^$/p')
+  assert_eq "0" "$rc" "a /tmp root find cannot list does not fail audit"
+  assert_contains "$sect" "unknown" "a /tmp root find cannot list shows as unknown"
+  assert_fails "printf '%s' \"\$sect\" | grep -q 'nothing of yours'" "a /tmp root find cannot list is not 'nothing of yours'"
+fi
 
 echo RESULT $ASSERT_PASS $ASSERT_FAIL
