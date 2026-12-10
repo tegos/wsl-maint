@@ -423,11 +423,16 @@ head -c 2048 /dev/zero > "$trash/files/doc/blob"
 printf '[Trash Info]\n' > "$trash/info/doc.trashinfo"
 find "$hf/hub/models--old" "$hf/token" -exec touch -d '2020-01-01' {} +
 
-"$MAINT" clean --rules ../rules.conf >/dev/null 2>&1
+# Each run must exit 0: a crash before any rule ran would pass the "leaves
+# alone" and "keeps" checks below.
+rc=0; "$MAINT" clean --rules ../rules.conf >/dev/null 2>&1 || rc=$?
+assert_eq "0" "$rc" "shipped rules: plain clean exits 0"
 assert_ok "[ -f \"$trash/files/doc/blob\" ]" "shipped rules: plain clean leaves the Trash"
-out=$("$MAINT" audit --no-record --rules ../rules.conf 2>&1) || true
+rc=0; out=$("$MAINT" audit --no-record --rules ../rules.conf 2>&1) || rc=$?
+assert_eq "0" "$rc" "shipped rules: audit exits 0"
 assert_contains "$out" ".local/share/Trash" "shipped rules: audit lists the Trash rule"
-"$MAINT" clean --all --rules ../rules.conf >/dev/null 2>&1
+rc=0; "$MAINT" clean --all --rules ../rules.conf >/dev/null 2>&1 || rc=$?
+assert_eq "0" "$rc" "shipped rules: clean --all exits 0"
 assert_ok "[ -f \"$hf/token\" ]" "shipped rules: clean --all keeps an old huggingface token"
 assert_fails "[ -e \"$hf/hub/models--old\" ]" "shipped rules: clean --all removes an old model under hub"
 assert_ok "[ -f \"$hf/hub/models--fresh/blobs/w\" ]" "shipped rules: clean --all keeps a fresh model under hub"
