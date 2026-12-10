@@ -129,7 +129,8 @@ non-elevated cmd it reopens in an admin window that waits for a key at the end
 you started from. Logs go to `logs\maint-*.log`.
 
 ```text
-maint audit              per-rule size, what each rule would free, change since last audit
+maint audit              per-rule size, what each rule would free, change since last audit;
+                         C: free, distro slack, last clean, "run maint.bat compact" warning
 maint space              what fills the disks: vhdx size vs data, biggest dirs, Docker usage
 maint clean              apply the auto=yes rules from rules.conf
 maint clean --all        also apply the auto=no rules
