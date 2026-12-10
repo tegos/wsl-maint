@@ -321,6 +321,39 @@ rule_estimate() {
   _rule_plan "$@"
 }
 
+# _held_paths ROOT -> every path under ROOT that a process has open (fd), runs
+# (exe) or maps (a loaded .so in a venv), one per line, canonical as /proc
+# shows them. A file already deleted, "(deleted)" in /proc, is left out: its
+# blocks were never in a size, and listing it would keep its directory forever.
+# Non-zero when some process could not be inspected (another user's, or one
+# that exited mid-scan): those are a blind spot, not proof nothing is held.
+_held_paths() {
+  local root="$1" errf rc=0
+  errf=$(mktemp) || return 1
+  {
+    find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\n'
+    find /proc/[0-9]*/exe -maxdepth 0 -printf '%l\n'
+    cat /proc/[0-9]*/maps | awk '{ i = index($0, "/"); if (i) print substr($0, i) }'
+  } 2>"$errf" | awk -v r="$root/" 'index($0, r) == 1 && $0 !~ / \(deleted\)$/' | sort -u
+  [ -s "$errf" ] && rc=1
+  rm -f "$errf"
+  return "$rc"
+}
+
+# _is_held TARGET HELD -- TARGET, canonicalised, is one of the newline-separated
+# HELD paths or holds one of them.
+_is_held() {
+  local t="$1" held="$2" h
+  [ -n "$held" ] || return 1
+  t="$(readlink -f -- "$(dirname -- "$t")")/$(basename -- "$t")"
+  while IFS= read -r h; do
+    case "$h" in
+      "$t"|"$t"/*) return 0 ;;
+    esac
+  done <<< "$held"
+  return 1
+}
+
 # rule_run PATH POLICY ARG -- plan the rule once, then apply it.
 #
 # Sets RULE_ESTIMATE (before) and RULE_FREED (what actually left the disk).
@@ -337,7 +370,7 @@ rule_estimate() {
 # Non-zero if the targets could not be enumerated or any target was not fully
 # deleted; RULE_FREED still counts what did go.
 rule_run() {
-  local path="$1" policy="$2" arg="$3" i t err after rc=0
+  local path="$1" policy="$2" arg="$3" i t err after rc=0 held="" blind=""
   local -a plan_targets=() plan_sizes=()
   RULE_FREED=0
   _rule_plan "$path" "$policy" "$arg" || return 1
@@ -369,8 +402,21 @@ rule_run() {
     return 0
   fi
 
+  # Deleting a file a process holds open only drops its name: the blocks stay
+  # allocated until the process lets go, so size-after reads 0 and the target
+  # would count as freed while nothing left the disk. Such a target is kept
+  # with a warning instead; the next run frees it once the process is gone.
+  # One /proc scan per rule, not per target.
+  if [ "$DRY_RUN" != "1" ]; then
+    held=$(_held_paths "$(readlink -f -- "$path")") || blind=" (processes of other users could not be checked)"
+  fi
+
   for i in "${!plan_targets[@]}"; do
     t="${plan_targets[$i]}"
+    if _is_held "$t" "$held"; then
+      log_warn "${path/#$HOME/\~} $policy: kept $t, a running process holds files open in it; restart it to free the space$blind"
+      continue
+    fi
     # `|| rc=1` on every target, not just the last: a loop's own status is its
     # final command's, so a refusal mid-rule used to read as success. The pipe
     # only indents; pipefail carries safe_rm's status through it.
