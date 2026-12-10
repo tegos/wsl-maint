@@ -174,6 +174,10 @@ Safety rules:
 The estimate is not the result: a target can be refused (guard), half deleted, or a vacuum
 skipped (no sudo). Dry runs print `would free:`, real runs print `freed:`.
 
+Every size is disk usage (the blocks a path occupies, `du --block-size=1`), not
+apparent size: a sparse journal counts what it holds, a tree of tiny files counts its
+blocks. Estimate, freed, `audit` SIZE and the saved sizes all use the same measure.
+
 ### docker
 
 1. Use `docker` in WSL; if it does not answer, fall back to `docker.exe`. If neither

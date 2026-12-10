@@ -497,8 +497,8 @@ unset -f journalctl
 
 # --- rule run: one walk, estimate and freed from the same plan ---
 mkdir -p "$TMP/rr/a" "$TMP/rr/b"
-head -c 1048576 /dev/zero > "$TMP/rr/a/blob"
-head -c 3145728 /dev/zero > "$TMP/rr/b/blob"
+fill_target "$TMP/rr/a" 1048576
+fill_target "$TMP/rr/b" 3145728
 DRY_RUN=0
 rule_estimate "$TMP/rr" purge -
 assert_ok "[ \"$RULE_ESTIMATE\" -ge 4194304 ]" "rule_estimate sums every target"
