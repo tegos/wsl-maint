@@ -112,7 +112,7 @@ done
 SHIPPED_HOME="$TMP/shipped-home"; mkdir -p "$SHIPPED_HOME"
 assert_ok "HOME=\"$SHIPPED_HOME\" rules_parse ../rules.conf >/dev/null 2>&1" "shipped rules.conf parses cleanly"
 shipped=$(HOME="$SHIPPED_HOME" rules_parse ../rules.conf)
-for p in .cache/ms-playwright .cache/ms-playwright-mcp .EasyOCR .cache/huggingface .cache/puppeteer .cache/wayback-video; do
+for p in .cache/ms-playwright .cache/ms-playwright-mcp .EasyOCR .cache/huggingface/hub .cache/puppeteer .cache/wayback-video .local/share/Trash; do
   row=$(echo "$shipped" | grep -F "$SHIPPED_HOME/$p|" | head -1)
   assert_eq "no" "${row##*|}" "shipped rules.conf: ~/$p is auto=no"
 done
