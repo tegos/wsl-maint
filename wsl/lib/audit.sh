@@ -87,6 +87,17 @@ audit_footer() {
     printf '%-12s %s\n' "inside" "$(human "$used") used, $(human "$avail") free in the distro"
   fi
 
+  # No record and an unusable one both count as never run in the state
+  # module; only the first is shown as such, the second has been warned
+  # about and is no number of days.
+  local last rc=0
+  last=$(state_last_run clean) || rc=$?
+  case "$rc" in
+    0) echo "clean last ran $(( ($(date +%s) - last) / 86400 )) days ago" ;;
+    1) echo "clean never ran" ;;
+    *) echo "clean last ran: unknown (lastrun.clean in $(state_file) is unusable)" ;;
+  esac
+
   if [ -n "$c_free" ] && [ "$CFG_COMPACT_WARN_FREE" -gt 0 ] \
      && [ "$c_free" -lt $(( CFG_COMPACT_WARN_FREE * 1073741824 )) ]; then
     log_warn "C: free $(human "$c_free") is below compact_warn_free (${CFG_COMPACT_WARN_FREE}G): run maint.bat compact from an admin prompt"

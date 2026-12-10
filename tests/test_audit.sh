@@ -113,5 +113,32 @@ WSL_DISTRO_NAME=Debian WSL_MAINT_CONFIG="$TMP/ubuntu.conf" slack_unknown "anothe
 echo 1 > "$TMP/df.root.rc"
 slack_unknown "df / failing"
 rm -f "$TMP/df.root.rc"
+# Back to a quiet box for the sections below: 40G free, 5G slack.
+truncate -s $(( 15 * G )) "$TMP/vhdx/ext4.vhdx"
+
+# --- clean last ran, from lastrun.clean through the state module ---
+rm -f "$STATE_FILE"
+out=$(audit)
+assert_ok "printf '%s' \"\$out\" | grep -q '^clean never ran'" "no record: clean never ran, not 0 days"
+printf 'lastrun.clean=%s\n' "$(( $(date +%s) - 3 * 86400 - 60 ))" > "$STATE_FILE"
+out=$(audit)
+assert_ok "printf '%s' \"\$out\" | grep -q '^clean last ran 3 days ago'" "a record 3 days old"
+printf 'lastrun.clean=%s\n' "$(( $(date +%s) - 60 ))" > "$STATE_FILE"
+out=$(audit)
+assert_ok "printf '%s' \"\$out\" | grep -q '^clean last ran 0 days ago'" "a record from today"
+# The state module's own handling: a leading zero is decimal, not octal.
+printf 'lastrun.clean=0%s\n' "$(( $(date +%s) - 3 * 86400 - 60 ))" > "$STATE_FILE"
+out=$(audit)
+assert_ok "printf '%s' \"\$out\" | grep -q '^clean last ran 3 days ago'" "a leading-zero record reads as decimal"
+# Unusable records (not a number, in the future, overflowing): warned about
+# by the state module, shown as unknown, never as a number of days.
+for bad in abc "$(( $(date +%s) + 86400 ))" 99999999999999999999; do
+  printf 'lastrun.clean=%s\n' "$bad" > "$STATE_FILE"
+  rc=0; out=$(audit) || rc=$?
+  assert_eq "0" "$rc" "unusable lastrun.clean '$bad': audit exits 0"
+  assert_ok "printf '%s' \"\$out\" | grep -q '^clean last ran: unknown'" "unusable lastrun.clean '$bad' shows as unknown"
+  assert_contains "$out" "[warn] $STATE_FILE: lastrun.clean" "unusable lastrun.clean '$bad' is warned about"
+done
+rm -f "$STATE_FILE"
 
 echo RESULT $ASSERT_PASS $ASSERT_FAIL
