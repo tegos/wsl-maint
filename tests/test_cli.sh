@@ -12,6 +12,8 @@ export STATE_FILE="$TMP/state"
 export SPACE_REG=no-such-reg.exe SPACE_DISTRO_VHDX_GLOB="$TMP/no-vhdx/*.vhdx"
 # Nor list the real /tmp (test_audit.sh covers that listing).
 export MAINT_TMP_ROOT="$TMP/no-tmp"
+# Nor df the real C: drive: the footer reads C: free under MAINT_MNT_BASE.
+export MAINT_MNT_BASE="$TMP/mnt"
 
 # Hermetic: this file runs real (non-dry) cleans. Only --rules keeps them on
 # the fixture, so if that ever broke, the repo rules.conf would hit the real
@@ -56,6 +58,7 @@ assert_eq "2" "$rc" "removed --sessions flag exits 2"
 
 out=$("$MAINT" audit --rules "$TMP/rules.conf" 2>&1)
 assert_contains "$out" "TOTAL" "audit runs"
+assert_contains "$out" "$TMP/mnt/c" "audit footer reads C: from the fixture mount"
 
 # dry-run changes nothing, and records no run: `--if-stale` after a dry run
 # must still clean (a look with --dry-run used to be able to suppress the
@@ -423,11 +426,16 @@ head -c 2048 /dev/zero > "$trash/files/doc/blob"
 printf '[Trash Info]\n' > "$trash/info/doc.trashinfo"
 find "$hf/hub/models--old" "$hf/token" -exec touch -d '2020-01-01' {} +
 
-"$MAINT" clean --rules ../rules.conf >/dev/null 2>&1
+# Each run must exit 0: a crash before any rule ran would pass the "leaves
+# alone" and "keeps" checks below.
+rc=0; "$MAINT" clean --rules ../rules.conf >/dev/null 2>&1 || rc=$?
+assert_eq "0" "$rc" "shipped rules: plain clean exits 0"
 assert_ok "[ -f \"$trash/files/doc/blob\" ]" "shipped rules: plain clean leaves the Trash"
-out=$("$MAINT" audit --no-record --rules ../rules.conf 2>&1) || true
+rc=0; out=$("$MAINT" audit --no-record --rules ../rules.conf 2>&1) || rc=$?
+assert_eq "0" "$rc" "shipped rules: audit exits 0"
 assert_contains "$out" ".local/share/Trash" "shipped rules: audit lists the Trash rule"
-"$MAINT" clean --all --rules ../rules.conf >/dev/null 2>&1
+rc=0; "$MAINT" clean --all --rules ../rules.conf >/dev/null 2>&1 || rc=$?
+assert_eq "0" "$rc" "shipped rules: clean --all exits 0"
 assert_ok "[ -f \"$hf/token\" ]" "shipped rules: clean --all keeps an old huggingface token"
 assert_fails "[ -e \"$hf/hub/models--old\" ]" "shipped rules: clean --all removes an old model under hub"
 assert_ok "[ -f \"$hf/hub/models--fresh/blobs/w\" ]" "shipped rules: clean --all keeps a fresh model under hub"

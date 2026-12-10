@@ -2,13 +2,15 @@
 # Usage table across all configured rules. Sourced, never executed directly.
 set -uo pipefail
 
-# audit_run RULES_FILE [RECORD] -- non-zero if the rules file could not be
-# read or any rule's scan failed. RECORD 0 leaves the saved size.* baselines
-# untouched (audit --no-record); the default 1 records them.
+# audit_run RULES_FILE [--no-record] -- non-zero if the rules file could not
+# be read or any rule's scan failed. Records each rule's size as the next
+# delta baseline, except for a rule whose scan failed; --no-record leaves the
+# saved size.* baselines untouched.
 audit_run() {
-  local rules_file="$1" record="${2:-1}"
+  local rules_file="$1" record=1
+  [ "${2:-}" != "--no-record" ] || record=0
   local path policy arg auto size freed freed_s prev delta_s diff total_size=0 total_freed=0 parsed
-  local failures=0 total_label=TOTAL
+  local failures=0 total_label=TOTAL scanned
 
   # Read the file before printing a header. `done < <(rules_parse ...)` hid the
   # parser's exit status, so `audit --rules /typo` printed an empty table and
@@ -26,9 +28,11 @@ audit_run() {
     # "nothing to free": shown as ?, left out of TOTAL, and counted for the
     # exit status, as clean counts a failed rule.
     if rule_estimate "$path" "$policy" "$arg"; then
+      scanned=1
       freed="$RULE_ESTIMATE"
       freed_s=$(human "$freed")
     else
+      scanned=0
       freed=0
       freed_s="?"
       failures=$((failures + 1))
@@ -48,7 +52,10 @@ audit_run() {
     else
       delta_s="-"
     fi
-    [ "$record" = "0" ] || state_set "size.$path" "$size"
+    # A failed scan's size is a partial walk: keep the previous baseline.
+    if [ "$record" -eq 1 ] && [ "$scanned" -eq 1 ]; then
+      state_set "size.$path" "$size"
+    fi
     total_size=$(( total_size + size ))
     total_freed=$(( total_freed + freed ))
     printf '%-42s %-12s %8s %10s %10s %5s\n' \
@@ -88,14 +95,17 @@ audit_tmp() {
     echo
     return 0
   fi
-  # `|| true`: head closing early SIGPIPEs sort, and maint runs under set -e.
-  # An entry that vanishes mid-walk is simply not listed.
-  rows=$(find "$root" -mindepth 1 -maxdepth 1 -user "$(id -u)" -print0 2>/dev/null \
+  # Only find's status counts: head closing early SIGPIPEs sort, which is
+  # harmless. A root find cannot list is unknown, not "nothing of yours". An
+  # entry that vanishes mid-walk is simply not listed (-ignore_readdir_race).
+  if ! rows=$(find "$root" -ignore_readdir_race -mindepth 1 -maxdepth 1 -user "$(id -u)" -print0 2>/dev/null \
     | while IFS= read -r -d '' p; do
         [ "$(stat -c %d -- "$p" 2>/dev/null)" = "$dev" ] || continue
         printf '%s\t%s\n' "$(dir_bytes "$p")" "$p"
-      done | sort -rn | head -n "$AUDIT_TMP_TOP" || true)
-  if [ -z "$rows" ]; then
+      done | sort -rn | head -n "$AUDIT_TMP_TOP"
+      [ "${PIPESTATUS[0]}" -eq 0 ]); then
+    echo "  unknown (cannot list $root)"
+  elif [ -z "$rows" ]; then
     echo "  nothing of yours"
   else
     while IFS=$'\t' read -r b p; do
@@ -121,8 +131,16 @@ df_field() {
 # vhdx files live and what actually runs out, and the compact warning. A
 # value that cannot be measured is shown as unknown and never warns.
 audit_footer() {
-  local c_mount="${MAINT_MNT_BASE:-/mnt}/c" c_free distro used avail slack
-  if c_free=$(df_field "$c_mount" avail); then
+  local c_mount="${MAINT_MNT_BASE:-/mnt}/c" c_free c_dev root_dev distro used avail slack
+  # An unmounted C: is an empty dir on the distro's own disk, where df would
+  # report the distro's free space as C:. Same device check as audit_tmp;
+  # MAINT_ROOTFS is a test seam for /.
+  c_dev=$(stat -c %d -- "$c_mount" 2>/dev/null) || c_dev=""
+  root_dev=$(stat -c %d -- "${MAINT_ROOTFS:-/}" 2>/dev/null) || root_dev=""
+  if [ -n "$c_dev" ] && [ "$c_dev" = "$root_dev" ]; then
+    c_free=""
+    printf '%-12s %s\n' "C: free" "unknown ($c_mount is not mounted)"
+  elif c_free=$(df_field "$c_mount" avail); then
     printf '%-12s %s\n' "C: free" "$(human "$c_free")"
   else
     c_free=""

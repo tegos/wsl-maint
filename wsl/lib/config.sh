@@ -28,6 +28,21 @@ config_defaults() {
 }
 config_defaults
 
+# _config_whole VALUE MIN MAX -> VALUE as a decimal number, or non-zero when it
+# is not a whole number from MIN to MAX. Leading zeros are dropped (0010 is 10,
+# never octal) and the length checked before any arithmetic, so a huge value
+# cannot overflow into range. Common.ps1 applies the same rule.
+_config_whole() {
+  local digits
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  digits="${1#"${1%%[!0]*}"}"; digits="${digits:-0}"
+  [ "${#digits}" -le "${#3}" ] || return 1
+  [ "$((10#$digits))" -ge "$2" ] && [ "$((10#$digits))" -le "$3" ] || return 1
+  echo "$((10#$digits))"
+}
+
 # config_load FILE REQUIRED
 # REQUIRED=1: the file was named explicitly (--config / WSL_MAINT_CONFIG) and
 # must exist. REQUIRED=0: the default location; no file means defaults.
@@ -88,29 +103,18 @@ config_load() {
       backup_root) CFG_BACKUP_ROOT="$value" ;;
       keep)
         # Same rule and message as Common.ps1: a whole number from 1 to 1000.
-        # Leading zeros are dropped and the length checked before any
-        # arithmetic, so a huge value cannot overflow into range.
-        local digits
-        case "$value" in
-          *[!0-9]*) digits="" ;;
-          *) digits="${value#"${value%%[!0]*}"}"; digits="${digits:-0}" ;;
-        esac
-        if [ -z "$digits" ] || [ "${#digits}" -gt 4 ] || [ "$((10#$digits))" -lt 1 ] || [ "$((10#$digits))" -gt 1000 ]; then
+        local keep
+        if ! keep=$(_config_whole "$value" 1 1000); then
           log_err "$file:$n: keep must be a whole number from 1 to 1000, got: $value"
           return 2
         fi
-        CFG_KEEP="$((10#$digits))"
+        CFG_KEEP="$keep"
         ;;
       winclean_age)
         # Read by the Windows half only (winclean's age gate), validated here
         # with the same rule and message as Common.ps1: the keep check with a
         # range of 1 to 3650 days, so a bad value stops both halves alike.
-        local age
-        case "$value" in
-          *[!0-9]*) age="" ;;
-          *) age="${value#"${value%%[!0]*}"}"; age="${age:-0}" ;;
-        esac
-        if [ -z "$age" ] || [ "${#age}" -gt 4 ] || [ "$((10#$age))" -lt 1 ] || [ "$((10#$age))" -gt 3650 ]; then
+        if ! _config_whole "$value" 1 3650 >/dev/null; then
           log_err "$file:$n: winclean_age must be a whole number from 1 to 3650, got: $value"
           return 2
         fi
@@ -141,21 +145,17 @@ config_load() {
       pw_scan_roots_extra) CFG_PW_SCAN_ROOTS_EXTRA="$value" ;;
       compact_warn_free|compact_warn_slack)
         # The audit footer's limits, in whole GiB; 0 turns the warning off.
-        # Checked like keep, length before arithmetic; Common.ps1 applies the
-        # same rule and message, so a typo does not silently drop the warning.
+        # Checked like keep; Common.ps1 applies the same rule and message, so
+        # a typo does not silently drop the warning.
         local gib
-        case "$value" in
-          *[!0-9]*) gib="" ;;
-          *) gib="${value#"${value%%[!0]*}"}"; gib="${gib:-0}" ;;
-        esac
-        if [ -z "$gib" ] || [ "${#gib}" -gt 4 ]; then
+        if ! gib=$(_config_whole "$value" 0 9999); then
           log_err "$file:$n: $key must be a whole number of GiB from 0 to 9999, got: $value"
           return 2
         fi
         if [ "$key" = compact_warn_free ]; then
-          CFG_COMPACT_WARN_FREE="$((10#$gib))"
+          CFG_COMPACT_WARN_FREE="$gib"
         else
-          CFG_COMPACT_WARN_SLACK="$((10#$gib))"
+          CFG_COMPACT_WARN_SLACK="$gib"
         fi
         ;;
     esac

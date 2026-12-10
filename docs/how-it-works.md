@@ -172,7 +172,9 @@ Safety rules:
 3. **Measure each target again**: freed is what is no longer on disk.
 
 The estimate is not the result: a target can be refused (guard), half deleted, or a vacuum
-skipped (no sudo). Dry runs print `would free:`, real runs print `freed:`.
+skipped (no sudo). Dry runs print `would free:`, real runs print `freed:`. A target a
+running process holds open is kept with a warning, in a dry run too, so `would free:`
+leaves it out as `freed:` would.
 
 Every size is disk usage (the blocks a path occupies, `du --block-size=1`), not
 apparent size: a sparse journal counts what it holds, a tree of tiny files counts its
@@ -228,7 +230,8 @@ inside the distro, and how many days ago `clean` last ran (`lastrun.clean`; "nev
 without a record, "unknown" with a warning for an unusable one). It warns "run
 maint.bat compact" when C: free is below `compact_warn_free` or slack is above
 `compact_warn_slack` (maint.conf, whole GiB, 0 turns a warning off). A value it cannot
-measure is shown as unknown and never warns.
+measure is shown as unknown and never warns; that includes C: when `/mnt/c` is not
+mounted (on the same device as `/`), where `df` would report the distro's free space.
 
 A rule whose scan failed shows `?` in WOULD-FREE, is left out of TOTAL (then
 "TOTAL (partial)"), and makes `audit` exit 1 after printing everything, as a failed
@@ -237,7 +240,8 @@ rule makes `clean` exit 1.
 ### State
 
 `logs/.state` holds `key=value` pairs: sizes for the `audit` delta (every plain
-`audit` records them; `audit --no-record` leaves them as they were) and `lastrun.clean` /
+`audit` records them, except for a rule it could not scan; `audit --no-record` leaves
+them as they were) and `lastrun.clean` /
 `lastrun.docker` for `--if-stale`. A failed run does not write `lastrun`, so
 `--if-stale` does not count it.
 

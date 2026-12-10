@@ -29,12 +29,8 @@ clean_run() {
     fi
     # The summary counts what was reclaimed (RULE_FREED), never the estimate:
     # a skipped vacuum or a refused target leaves its bytes on disk. A dry run
-    # reclaims nothing, so its "would free" line is the sum of estimates.
-    if [ "$DRY_RUN" = "1" ]; then
-      total=$(( total + RULE_ESTIMATE ))
-    else
-      total=$(( total + RULE_FREED ))
-    fi
+    # reclaims nothing; its RULE_FREED is the estimate less held-open targets.
+    total=$(( total + RULE_FREED ))
   done <<< "$parsed"
 
   echo

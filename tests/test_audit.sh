@@ -52,6 +52,10 @@ echo "0 $(( 40 * G ))" > "$TMP/df.c"
 # sparse: its size is what counts, not the blocks it holds.
 export SPACE_REG=no-such-reg.exe WSL_DISTRO_NAME=Ubuntu MAINT_MNT_BASE="$TMP/mnt"
 export SPACE_DISTRO_VHDX_GLOB="$TMP/vhdx/*.vhdx"
+# The fixture C: lives under $TMP, on the same filesystem as / here. The
+# footer reads a C: dir on the root filesystem as not mounted; MAINT_ROOTFS
+# stands in for / and /proc is never the fixture's filesystem.
+export MAINT_ROOTFS=/proc
 mkdir -p "$TMP/vhdx"
 truncate -s $(( 15 * G )) "$TMP/vhdx/ext4.vhdx"
 
@@ -86,6 +90,15 @@ for bad in rc empty; do
   assert_fails "printf '%s' \"\$out\" | grep -q 'run maint.bat compact'" "unreadable C: ($bad): no compact warning"
   rm -f "$TMP/df.c.rc"; echo "0 $(( 40 * G ))" > "$TMP/df.c"
 done
+# C: not mounted: the empty mount dir sits on the distro's own disk, where df
+# would answer with the distro's free space and call it C:.
+echo "0 $(( 2 * G ))" > "$TMP/df.c"
+rc=0; out=$(MAINT_ROOTFS="$TMP" audit) || rc=$?
+assert_eq "0" "$rc" "C: not mounted: audit exits 0"
+assert_ok "printf '%s' \"\$out\" | grep -q '^C: free.*unknown'" "C: not mounted shows as unknown"
+assert_fails "printf '%s' \"\$out\" | grep -q '2.0G'" "C: not mounted: the root disk's free space is not shown as C:"
+assert_fails "printf '%s' \"\$out\" | grep -q 'run maint.bat compact'" "C: not mounted: no compact warning"
+echo "0 $(( 40 * G ))" > "$TMP/df.c"
 
 # --- slack: vhdx file size minus data used inside, same as `space` ---
 out=$(audit)
@@ -172,9 +185,14 @@ if [ "$(id -u)" -ne 0 ]; then
   mkdir -p "$TMP/locked/y"
   head -c 4096 /dev/zero > "$TMP/locked/y/blob"
   printf '%s purge - yes\n%s purge - yes\n' "$TMP/cache" "$TMP/locked" > "$TMP/fail.rules"
+  # A readable run first records the locked rule's baseline.
+  "$MAINT" audit --rules "$TMP/fail.rules" >/dev/null 2>&1
+  before=$(grep "^size\.$TMP/locked=" "$STATE_FILE")
   chmod 000 "$TMP/locked"
   rc=0; out=$("$MAINT" audit --rules "$TMP/fail.rules" 2>&1) || rc=$?
   chmod 755 "$TMP/locked"
+  assert_ok "[ -n \"\$before\" ]" "a readable audit records the locked rule's size"
+  assert_eq "$before" "$(grep "^size\.$TMP/locked=" "$STATE_FILE")" "a failed scan keeps the rule's previous size baseline"
   assert_eq "1" "$rc" "a failed scan makes audit exit 1, as clean does"
   row=$(printf '%s\n' "$out" | grep "^$TMP/locked ")
   assert_eq "?" "$(printf '%s' "$row" | awk '{print $4}')" "the failed rule's WOULD-FREE is ?, not 0"
@@ -251,5 +269,18 @@ assert_contains "$out" "nothing of yours" "an empty /tmp says so"
 rc=0; out=$(MAINT_TMP_ROOT="$TMP/no-such-tmp" audit) || rc=$?
 assert_eq "0" "$rc" "an unreadable /tmp root does not fail audit"
 assert_contains "$out" "C: free" "an unreadable /tmp root still prints the footer"
+# A root it can stat but not list: find fails. That is unknown, not "nothing
+# of yours". Root reads everything, so the fixture means nothing there.
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$TMP/tmp-locked"
+  fill_target "$TMP/tmp-locked/venv" $(( 8 * K ))
+  chmod 000 "$TMP/tmp-locked"
+  rc=0; out=$(MAINT_TMP_ROOT="$TMP/tmp-locked" audit) || rc=$?
+  chmod 755 "$TMP/tmp-locked"
+  sect=$(printf '%s\n' "$out" | sed -n '/^== biggest of yours in /,/^$/p')
+  assert_eq "0" "$rc" "a /tmp root find cannot list does not fail audit"
+  assert_contains "$sect" "unknown" "a /tmp root find cannot list shows as unknown"
+  assert_fails "printf '%s' \"\$sect\" | grep -q 'nothing of yours'" "a /tmp root find cannot list is not 'nothing of yours'"
+fi
 
 echo RESULT $ASSERT_PASS $ASSERT_FAIL

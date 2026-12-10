@@ -139,7 +139,7 @@ fi
 case "$CMD" in
   audit)
     if [ "$NO_RECORD" = "1" ]; then
-      audit_run "$RULES_FILE" 0
+      audit_run "$RULES_FILE" --no-record
     else
       audit_run "$RULES_FILE"
     fi
