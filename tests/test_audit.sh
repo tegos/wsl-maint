@@ -157,6 +157,9 @@ for bad in abc "$(( $(date +%s) + 86400 ))" 99999999999999999999; do
   assert_eq "0" "$rc" "unusable lastrun.clean '$bad': audit exits 0"
   assert_ok "printf '%s' \"\$out\" | grep -q '^clean last ran: unknown'" "unusable lastrun.clean '$bad' shows as unknown"
   assert_contains "$out" "[warn] $STATE_FILE: lastrun.clean" "unusable lastrun.clean '$bad' is warned about"
+  # The state module's warning is shared with --if-stale; it must not claim a
+  # treatment the audit does not apply.
+  assert_fails "printf '%s' \"\$out\" | grep -q 'treating as stale'" "unusable lastrun.clean '$bad': the warning does not say stale"
 done
 rm -f "$STATE_FILE"
 
@@ -196,9 +199,13 @@ if [ "$(id -u)" -ne 0 ]; then
   assert_eq "1" "$rc" "a failed scan makes audit exit 1, as clean does"
   row=$(printf '%s\n' "$out" | grep "^$TMP/locked ")
   assert_eq "?" "$(printf '%s' "$row" | awk '{print $4}')" "the failed rule's WOULD-FREE is ?, not 0"
+  assert_eq "?" "$(printf '%s' "$row" | awk '{print $5}')" "the failed rule's delta is ?, not a partial walk against the baseline"
   good=$(printf '%s\n' "$out" | grep "^$TMP/cache " | awk '{print $4}')
   total=$(printf '%s\n' "$out" | grep '^TOTAL' | awk '{print $NF}')
   assert_eq "$good" "$total" "TOTAL WOULD-FREE leaves the failed rule out"
+  good_size=$(printf '%s\n' "$out" | grep "^$TMP/cache " | awk '{print $3}')
+  total_size=$(printf '%s\n' "$out" | grep '^TOTAL' | awk '{print $(NF-1)}')
+  assert_eq "$good_size" "$total_size" "TOTAL SIZE leaves the failed rule out"
   assert_ok "printf '%s' \"\$out\" | grep -q '^TOTAL (partial)'" "TOTAL is marked partial"
   assert_contains "$out" "excludes 1 rule(s) not scanned" "the partial TOTAL says what it leaves out"
   assert_contains "$out" "C: free" "the footer still prints after a failed scan"
@@ -282,5 +289,30 @@ if [ "$(id -u)" -ne 0 ]; then
   assert_contains "$sect" "unknown" "a /tmp root find cannot list shows as unknown"
   assert_fails "printf '%s' \"\$sect\" | grep -q 'nothing of yours'" "a /tmp root find cannot list is not 'nothing of yours'"
 fi
+
+# --- a held-open target: audit's WOULD-FREE is what clean --dry-run reports ---
+# clean keeps a target a process holds open, in a dry run too; audit used to
+# count it anyway, so the two disagreed on the same rules.
+fill_target "$TMP/held/a" 1048576
+fill_target "$TMP/held/b" 2097152
+printf '%s purge - yes\n' "$TMP/held" > "$TMP/held.rules"
+( exec 3<"$TMP/held/a/blob"; exec sleep 300 ) &
+HELD_PID=$!
+trap 'kill "$HELD_PID" 2>/dev/null; rm -rf "$TMP"' EXIT
+# Wait until the holder has the file open, not just until it is forked.
+for _ in $(seq 50); do
+  [ "$(readlink "/proc/$HELD_PID/fd/3" 2>/dev/null)" = "$TMP/held/a/blob" ] && break
+  sleep 0.1
+done
+out=$("$MAINT" audit --no-record --rules "$TMP/held.rules" 2>&1)
+audit_free=$(printf '%s\n' "$out" | grep "^$TMP/held " | awk '{print $4}')
+dry=$("$MAINT" clean --dry-run --rules "$TMP/held.rules" 2>&1)
+dry_free=$(printf '%s\n' "$dry" | sed -n 's/^would free: //p')
+assert_eq "2.0M" "$audit_free" "held-open: audit's WOULD-FREE leaves the held target out"
+assert_eq "$dry_free" "$audit_free" "held-open: audit's WOULD-FREE equals clean --dry-run's would free"
+assert_contains "$dry" "frees $dry_free" "held-open: the dry run's per-rule line matches its would free"
+assert_ok "[ -e \"$TMP/held/a/blob\" ] && [ -e \"$TMP/held/b/blob\" ]" "held-open: neither audit nor the dry run deletes"
+kill "$HELD_PID" 2>/dev/null
+wait "$HELD_PID" 2>/dev/null
 
 echo RESULT $ASSERT_PASS $ASSERT_FAIL

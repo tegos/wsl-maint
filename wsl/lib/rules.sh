@@ -283,15 +283,23 @@ _journal_bytes() {
 
 # _rule_plan PATH POLICY ARG -- the one walk of a rule.
 #
-# Fills the CALLER's plan_targets and plan_sizes arrays (bash locals are
-# dynamically scoped) and sets RULE_ESTIMATE to their sum. vacuum has no
-# targets: plan_sizes[0] is the journal's size and the estimate is what lies
-# over the limit. Non-zero, with RULE_ESTIMATE 0, if the targets could not be
-# enumerated: an unknown policy or a failed walk must reach the caller as a
-# failure rather than as "0 bytes to free".
+# Fills the CALLER's plan_targets, plan_sizes and plan_held arrays and
+# plan_blind (bash locals are dynamically scoped) and sets RULE_ESTIMATE to the
+# sum of plan_sizes. vacuum has no targets: plan_sizes[0] is the journal's size
+# and the estimate is what lies over the limit. Non-zero, with RULE_ESTIMATE
+# 0, if the targets could not be enumerated: an unknown policy or a failed walk
+# must reach the caller as a failure rather than as "0 bytes to free".
+#
+# A target a process holds open goes to plan_held, not plan_targets, and is
+# not in the estimate: deleting it only drops its name, the blocks stay
+# allocated until the process lets go, and clean keeps it, dry run included.
+# Decided here, once, so audit's WOULD-FREE, the dry run's would-free and what
+# a real run frees all leave the same targets out. plan_blind is non-empty
+# when some processes could not be checked.
 _rule_plan() {
-  local path="$1" policy="$2" arg="$3" targets t size cur limit
+  local path="$1" policy="$2" arg="$3" targets t size cur limit held
   RULE_ESTIMATE=0
+  plan_blind=""
   if [ "$policy" = "vacuum" ]; then
     # Unknown reads as 0 here: nothing over the limit, so nothing is vacuumed.
     cur=$(_journal_bytes) || true
@@ -304,8 +312,15 @@ _rule_plan() {
   # Command substitution, not `< <(rule_targets ...)`: the walk's status has
   # to reach this function.
   targets=$(rule_targets "$path" "$policy" "$arg") || return 1
+  [ -n "$targets" ] || return 0
+  # One /proc scan per rule, not per target.
+  held=$(_held_paths "$(readlink -f -- "$path")") || plan_blind=" (processes of other users could not be checked)"
   while IFS= read -r t; do
     [ -n "$t" ] || continue
+    if _is_held "$t" "$held"; then
+      plan_held+=("$t")
+      continue
+    fi
     size=$(dir_bytes "$t")
     plan_targets+=("$t")
     plan_sizes+=("$size")
@@ -314,10 +329,11 @@ _rule_plan() {
 }
 
 # rule_estimate PATH POLICY ARG -- sets RULE_ESTIMATE, the bytes the rule
-# would free. Deletes nothing. Non-zero, RULE_ESTIMATE 0, if the targets could
-# not be enumerated.
+# would free, held-open targets left out as clean leaves them. Deletes
+# nothing. Non-zero, RULE_ESTIMATE 0, if the targets could not be enumerated.
 rule_estimate() {
-  local -a plan_targets=() plan_sizes=()
+  local -a plan_targets=() plan_sizes=() plan_held=()
+  local plan_blind
   _rule_plan "$@"
 }
 
@@ -359,8 +375,10 @@ _is_held() {
 # Sets RULE_ESTIMATE (before) and RULE_FREED (what actually left the disk).
 # A rule with nothing to free prints nothing and deletes nothing. Otherwise it
 # logs "PATH POLICY frees N" and prints each action indented. Under DRY_RUN the
-# actions are only announced and RULE_FREED is what the run would free: the
-# estimate less any target a process holds, which a real run keeps too.
+# actions are only announced and RULE_FREED is what the run would free: a
+# target safe_rm refuses is not counted. A
+# target a process holds was planned out of the estimate and is kept with a
+# warning, in a dry run too.
 #
 # Freed is counted per target, size before minus whatever is still there
 # after, never the estimate: a target safe_rm refuses, or one rm only half
@@ -371,11 +389,11 @@ _is_held() {
 # Non-zero if the targets could not be enumerated or any target was not fully
 # deleted; RULE_FREED still counts what did go.
 rule_run() {
-  local path="$1" policy="$2" arg="$3" i t err after rc=0 held="" blind=""
-  local -a plan_targets=() plan_sizes=()
+  local path="$1" policy="$2" arg="$3" i t err after rc=0 plan_blind
+  local -a plan_targets=() plan_sizes=() plan_held=()
   RULE_FREED=0
   _rule_plan "$path" "$policy" "$arg" || return 1
-  [ "$RULE_ESTIMATE" -gt 0 ] || return 0
+  [ "$RULE_ESTIMATE" -gt 0 ] || [ "${#plan_held[@]}" -gt 0 ] || return 0
   log_info "$(printf '%-40s %-12s frees %s' "${path/#$HOME/\~}" "$policy" "$(human "$RULE_ESTIMATE")")"
 
   if [ "$policy" = "vacuum" ]; then
@@ -404,24 +422,25 @@ rule_run() {
     return 0
   fi
 
-  # Deleting a file a process holds open only drops its name: the blocks stay
-  # allocated until the process lets go, so size-after reads 0 and the target
-  # would count as freed while nothing left the disk. Such a target is kept
-  # with a warning instead; the next run frees it once the process is gone.
-  # One /proc scan per rule, not per target. A dry run checks too, so its
-  # would-free leaves the same targets out.
-  held=$(_held_paths "$(readlink -f -- "$path")") || blind=" (processes of other users could not be checked)"
+  # A target a process holds open was planned out (_rule_plan): deleting it
+  # would only drop its name, so size-after would read 0 and count as freed
+  # while nothing left the disk. It is kept with a warning instead; the next
+  # run frees it once the process is gone.
+  for t in "${plan_held[@]}"; do
+    log_warn "${path/#$HOME/\~} $policy: kept $t, a running process holds files open in it; restart it to free the space$plan_blind"
+  done
 
   for i in "${!plan_targets[@]}"; do
     t="${plan_targets[$i]}"
-    if _is_held "$t" "$held"; then
-      log_warn "${path/#$HOME/\~} $policy: kept $t, a running process holds files open in it; restart it to free the space$blind"
-      continue
-    fi
     # `|| rc=1` on every target, not just the last: a loop's own status is its
     # final command's, so a refusal mid-rule used to read as success. The pipe
-    # only indents; pipefail carries safe_rm's status through it.
-    safe_rm "$t" | sed 's/^/  /' || rc=1
+    # only indents; pipefail carries safe_rm's status through it. A dry run
+    # counts a target only when safe_rm would delete it: one it refuses stays
+    # on disk in a real run too.
+    if ! safe_rm "$t" | sed 's/^/  /'; then
+      rc=1
+      [ "$DRY_RUN" != "1" ] || continue
+    fi
     if [ "$DRY_RUN" = "1" ]; then
       RULE_FREED=$((RULE_FREED + plan_sizes[i]))
       continue

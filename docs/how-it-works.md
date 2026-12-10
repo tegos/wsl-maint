@@ -167,14 +167,17 @@ Safety rules:
 
 ### clean: counting what was freed
 
-1. List each rule's targets once and size each one (the estimate).
+1. List each rule's targets once, set aside any a running process holds open, and size
+   the rest (the estimate).
 2. Delete them.
 3. **Measure each target again**: freed is what is no longer on disk.
 
-The estimate is not the result: a target can be refused (guard), half deleted, or a vacuum
-skipped (no sudo). Dry runs print `would free:`, real runs print `freed:`. A target a
-running process holds open is kept with a warning, in a dry run too, so `would free:`
-leaves it out as `freed:` would.
+A target a running process holds open is kept with a warning, in a dry run too, and is
+never in the estimate: `audit` WOULD-FREE, the per-rule "frees N" line, `would free:` and
+`freed:` all leave it out. The estimate is still not the result: a target can be refused
+(guard), half deleted, or a vacuum skipped (no sudo). Dry runs print `would free:`, real
+runs print `freed:`. A dry run leaves a refused target out of `would free:` too; the
+per-rule "frees N" line, printed before the guard runs, still counts it.
 
 Every size is disk usage (the blocks a path occupies, `du --block-size=1`), not
 apparent size: a sparse journal counts what it holds, a tree of tiny files counts its
@@ -233,9 +236,9 @@ maint.bat compact" when C: free is below `compact_warn_free` or slack is above
 measure is shown as unknown and never warns; that includes C: when `/mnt/c` is not
 mounted (on the same device as `/`), where `df` would report the distro's free space.
 
-A rule whose scan failed shows `?` in WOULD-FREE, is left out of TOTAL (then
-"TOTAL (partial)"), and makes `audit` exit 1 after printing everything, as a failed
-rule makes `clean` exit 1.
+A rule whose scan failed shows `?` in WOULD-FREE and delta, is left out of both TOTAL
+columns (then "TOTAL (partial)"), and makes `audit` exit 1 after printing everything, as a
+failed rule makes `clean` exit 1.
 
 ### State
 

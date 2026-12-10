@@ -7,7 +7,7 @@ Terms for how the cleaner decides what to delete and how it reports what it free
 - **Rule**: one line of `rules.conf`: a path, a policy, its argument, and whether `clean` runs it unasked (`auto`).
 - **Policy**: how a rule picks its targets under the path: `purge`, `age`, `keep-newest`, `pw-orphan`, `vacuum`.
 - **Size**: disk usage of a path, the blocks it occupies on disk, not its apparent length. A sparse file counts only its allocated blocks; a tree of tiny files counts a whole block per file. Estimate, freed, `audit` SIZE and the saved `size.*` baselines are all sizes in this sense.
-- **Estimate**: bytes a rule would free, measured before anything is deleted. What `audit` and `clean --dry-run` report. A rule whose targets could not be enumerated has no estimate: `audit` shows `?`, not 0, leaves it out of a TOTAL marked partial and exits 1.
+- **Estimate**: bytes a rule would free, measured before anything is deleted. A target a process holds open is left out, as clean keeps it. What `audit` and `clean --dry-run` report. A rule whose targets could not be enumerated has no estimate: `audit` shows `?`, not 0, leaves it out of a TOTAL marked partial and exits 1.
 - **Freed**: bytes a rule actually reclaimed, measured after it ran. Never an estimate; a refused or half-deleted target counts only what left the disk.
 - **Rule run**: one rule planned (targets enumerated and sized once) and then applied, yielding both its estimate and what it freed.
 - **App junk**: files apps leave under `%LOCALAPPDATA%` and recreate when needed (crash dumps, cached updater installers). `winclean` deletes the ones matching its patterns and untouched for `winclean_age` days; files only, never through a junction.

@@ -38,7 +38,10 @@ audit_run() {
       failures=$((failures + 1))
     fi
     prev=$(state_get "size.$path")
-    if [ -n "$prev" ]; then
+    # A failed scan's size is a partial walk: no delta against the baseline.
+    if [ "$scanned" -eq 0 ]; then
+      delta_s="?"
+    elif [ -n "$prev" ]; then
       diff=$(( size - prev ))
       # human() shells out to `numfmt --to=iec`, which reads a leading
       # "-<digit>" as an unrecognised option rather than a negative
@@ -56,7 +59,8 @@ audit_run() {
     if [ "$record" -eq 1 ] && [ "$scanned" -eq 1 ]; then
       state_set "size.$path" "$size"
     fi
-    total_size=$(( total_size + size ))
+    # Nor in TOTAL SIZE, which the label already marks partial.
+    [ "$scanned" -eq 0 ] || total_size=$(( total_size + size ))
     total_freed=$(( total_freed + freed ))
     printf '%-42s %-12s %8s %10s %10s %5s\n' \
       "${path/#$HOME/\~}" "$policy" "$(human "$size")" "$freed_s" "$delta_s" "$auto"
