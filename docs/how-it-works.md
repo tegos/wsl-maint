@@ -167,14 +167,16 @@ Safety rules:
 
 ### clean: counting what was freed
 
-1. List each rule's targets once and size each one (the estimate).
+1. List each rule's targets once, set aside any a running process holds open, and size
+   the rest (the estimate).
 2. Delete them.
 3. **Measure each target again**: freed is what is no longer on disk.
 
-The estimate is not the result: a target can be refused (guard), half deleted, or a vacuum
-skipped (no sudo). Dry runs print `would free:`, real runs print `freed:`. A target a
-running process holds open is kept with a warning, in a dry run too, so `would free:`
-leaves it out as `freed:` would.
+A target a running process holds open is kept with a warning, in a dry run too, and is
+never in the estimate: `audit` WOULD-FREE, the per-rule "frees N" line, `would free:` and
+`freed:` all leave it out. The estimate is still not the result: a target can be refused
+(guard), half deleted, or a vacuum skipped (no sudo). Dry runs print `would free:`, real
+runs print `freed:`.
 
 Every size is disk usage (the blocks a path occupies, `du --block-size=1`), not
 apparent size: a sparse journal counts what it holds, a tree of tiny files counts its
