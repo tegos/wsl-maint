@@ -27,6 +27,7 @@ DRY_RUN=0
 NAMED_VOLUMES=0
 IF_STALE=""
 CONFIG_FILE=""
+NO_RECORD=0
 
 usage() {
   cat <<'EOF'
@@ -37,7 +38,10 @@ usage: maint <command> [flags]
 commands:
   audit                 per-path usage, what each rule would free, delta since last audit;
                         then C: free, distro slack, last clean, and a compact warning
-                        past compact_warn_free / compact_warn_slack (maint.conf)
+                        past compact_warn_free / compact_warn_slack (maint.conf);
+                        records each path's size as the next delta baseline
+                        (--no-record skips that); exits 1 if a rule could not be
+                        scanned (its WOULD-FREE shows ?)
   space                 what fills the vhdx files: top dirs, docker volumes/images
   clean                 apply rules marked auto=yes
   docker                prune build cache; anonymous dangling volumes too, after a y
@@ -55,6 +59,8 @@ flags:
   --rules <file>        use an alternate rules file (default: repo rules.conf)
   --config <file>       use an alternate config file (default: repo maint.conf, or
                         $WSL_MAINT_CONFIG when set); see maint.conf.example
+  --no-record           audit only: keep the saved sizes, so an exploratory audit
+                        does not reset the delta baseline
   --yes                 docker only: remove dangling volumes without asking (without it
                         they are removed only after a y at a terminal; guarded names
                         are never removed)
@@ -76,6 +82,7 @@ while [ $# -gt 0 ]; do
     --all)      INCLUDE_MANUAL=1; shift ;;
     --yes)      ASSUME_YES=1; shift ;;
     --named-volumes) NAMED_VOLUMES=1; shift ;;
+    --no-record) NO_RECORD=1; shift ;;
     --if-stale)
       # An explicit check, not `${2:?...}`: that expansion aborts with bash's
       # own "line N: 2:" message and exit 1, the "failure" code, where every
@@ -131,7 +138,11 @@ fi
 
 case "$CMD" in
   audit)
-    audit_run "$RULES_FILE"
+    if [ "$NO_RECORD" = "1" ]; then
+      audit_run "$RULES_FILE" 0
+    else
+      audit_run "$RULES_FILE"
+    fi
     ;;
   space)
     space_run
