@@ -559,6 +559,41 @@ assert_eq "1" "$(wc -l < "$TMP/rr-walks")" "rule_run walks the rule once"
 eval "$(declare -f _orig_rule_targets | sed '1s/_orig_rule_targets/rule_targets/')"
 unset -f _orig_rule_targets
 
+# --- rule_run never counts a file a process still holds open as freed ---
+# Deleting a file a process holds open only drops its name; the blocks stay
+# allocated until the process closes it, so counting it as freed breaks the
+# GLOSSARY promise. The held target is kept with a warning naming the rule; its
+# sibling still goes and still counts.
+mkdir -p "$TMP/rr-held/a" "$TMP/rr-held/b"
+head -c 1048576 /dev/zero > "$TMP/rr-held/a/blob"
+head -c 2097152 /dev/zero > "$TMP/rr-held/b/blob"
+( exec 3<"$TMP/rr-held/a/blob"; exec sleep 300 ) &
+HELD_PID=$!
+trap 'kill "$HELD_PID" 2>/dev/null; rm -rf "$TMP"' EXIT
+# Wait until the holder has the file open, not just until it is forked.
+for _ in $(seq 50); do
+  [ "$(readlink "/proc/$HELD_PID/fd/3" 2>/dev/null)" = "$TMP/rr-held/a/blob" ] && break
+  sleep 0.1
+done
+DRY_RUN=0
+rr_out=$(rule_run "$TMP/rr-held" purge - 2>"$TMP/rr-held.err"; echo "rc=$? freed=$RULE_FREED")
+rr_freed=$(echo "$rr_out" | sed -n 's/.*freed=//p')
+assert_ok "[ -e \"$TMP/rr-held/a/blob\" ]" "held-open: the held target is kept"
+assert_fails "[ -e \"$TMP/rr-held/b\" ]" "held-open: the free sibling is removed"
+assert_ok "[ \"$rr_freed\" -ge 2097152 ] && [ \"$rr_freed\" -lt 3145728 ]" \
+  "held-open: freed counts only the sibling that left the disk"
+assert_contains "$rr_out" "rc=0 " "held-open: a kept target warns but does not fail the rule"
+assert_contains "$(cat "$TMP/rr-held.err")" "$TMP/rr-held purge" "held-open: the warning names the rule"
+assert_contains "$(cat "$TMP/rr-held.err")" "$TMP/rr-held/a" "held-open: the warning names the held target"
+kill "$HELD_PID" 2>/dev/null
+wait "$HELD_PID" 2>/dev/null
+
+# Once the holder is gone the same target goes and counts.
+rr_out=$(rule_run "$TMP/rr-held" purge - 2>/dev/null; echo "rc=$? freed=$RULE_FREED")
+rr_freed=$(echo "$rr_out" | sed -n 's/.*freed=//p')
+assert_fails "[ -e \"$TMP/rr-held/a\" ]" "held-open: a released target is removed on the next run"
+assert_ok "[ \"$rr_freed\" -ge 1048576 ]" "held-open: a released target counts as freed"
+
 # vacuum: freed is the journal's own shrinkage, measured after the vacuum.
 journal_stub() {
   if [ -e "$TMP/vacuumed" ]; then
