@@ -381,6 +381,18 @@ sharing violation. No data is damaged; close Docker Desktop and retry.
   app holds open stays and is a warn line; the run goes on. The freed total counts
   only files `Test-Path` no longer sees after the delete, never the pre-run sum.
   `-DryRun` lists each match with its size, then a `would free:` total.
+  With `-Dism` (maint.ps1 asserts admin first; refused on any other command) the
+  component store cleanup runs last, after the C: after line, so a refusal or a DISM
+  failure cannot hide the quick steps' results. `Test-RebootPending` reads the CBS
+  `RebootPending` key; when it exists the step throws before `dism.exe` starts (dry
+  run: a warn line says the real run would be refused), because a cleanup started then
+  sat at 0% CPU for 35 minutes on 2026-12-13. Both DISM calls are fixed argument arrays
+  with `/English`, so the output parses on a localized Windows and no path can add
+  `/ResetBase`. The `Component Store Cleanup Recommended` line decides: `Yes` runs
+  `/StartComponentCleanup`, `No` skips it, anything else is unknown, a warn line and no
+  cleanup. `dism.exe` runs under a scoped `Continue` like `wsl.exe` (pitfall 3), and a
+  non-zero exit from either call throws with its code. The gain is C: free space
+  measured around the cleanup, on its own log line.
 - `defender`: adds Defender exclusions for the vhdx files and WSL/Docker processes
   (`wslservice.exe`, `com.docker.backend.exe` and others), which speeds up I/O
   noticeably. Processes are excluded by full image path, resolved at run time from

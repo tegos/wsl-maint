@@ -116,6 +116,7 @@ maint.bat full        clean -> fstrim -> export -> zstd -> verify -> retention -
 maint.bat backup      same, without the compact
 maint.bat compact     wsl --shutdown, then Optimize-VHD only
 maint.bat winclean    empty Windows %TEMP%, %LOCALAPPDATA%\Temp and the recycle bin, delete old app junk
+maint.bat winclean -Dism   same, then the DISM component store cleanup (5 to 40 minutes)
 maint.bat defender    add Defender exclusions for the WSL/Docker disks and processes
 maint.bat audit|clean|docker   run the WSL verb (better: run it inside WSL, no UAC)
 ```
@@ -123,7 +124,8 @@ maint.bat audit|clean|docker   run the WSL verb (better: run it inside WSL, no U
 Flags: `-DryRun` (all but `defender`, which has `-Verify` instead) and `-Unattended`
 (skips the final keypress; on `backup` and `full` it answers yes to the large-deletion
 prompt, and aborts when the amount to free is unknown; UAC still asks), plus
-`-NoClean` on `backup` and `full` (export without cleaning first). From a
+`-NoClean` on `backup` and `full` (export without cleaning first), and `-Dism` on
+`winclean` (see below; refused on every other command). From a
 non-elevated cmd it reopens in an admin window that waits for a key at the end
 (not with `-Unattended`); run from an elevated cmd to keep the output in the window
 you started from. Logs go to `logs\maint-*.log`.
@@ -161,6 +163,15 @@ Only when you run the verb that does it:
   again when needed), `CrashDumps\*.dmp`, `*\*\CrashDumps\*.dmp` and your
   `winclean_extra` patterns. A file behind a junction or symlink is skipped with a
   warning.
+- Superseded Windows components in the component store (WinSxS), only with
+  `maint.bat winclean -Dism` (needs admin). It runs `dism /English /Online
+  /Cleanup-Image /AnalyzeComponentStore` first and `/StartComponentCleanup` only when
+  DISM says cleanup is recommended; an analysis it cannot read skips the cleanup with a
+  warning. It is refused while Windows has a reboot pending (DISM can sit idle for half
+  an hour then): reboot first. It never passes `/ResetBase`, so installed updates stay
+  uninstallable. The log shows the analysis figures and the C: free space before and
+  after the DISM step. `-Dism -DryRun` runs only the read-only analysis. Plain
+  `winclean` and `full` never run DISM.
 - This tool's own archives beyond the newest `keep`.
 
 Never: Docker images, named volumes without the opt-in, volumes matching the guard

@@ -11,3 +11,4 @@ Terms for how the cleaner decides what to delete and how it reports what it free
 - **Freed**: bytes a rule actually reclaimed, measured after it ran. Never an estimate; a refused or half-deleted target counts only what left the disk.
 - **Rule run**: one rule planned (targets enumerated and sized once) and then applied, yielding both its estimate and what it freed.
 - **App junk**: files apps leave under `%LOCALAPPDATA%` and recreate when needed (crash dumps, cached updater installers). `winclean` deletes the ones matching its patterns and untouched for `winclean_age` days; files only, never through a junction.
+- **Component store cleanup**: `winclean -Dism` only. DISM's `/StartComponentCleanup` on the Windows component store (WinSxS), run when DISM's own analysis recommends it and never while a reboot is pending. Never `/ResetBase`. Its gain is C: free space measured before and after the step, not DISM's figure.
