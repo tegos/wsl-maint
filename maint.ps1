@@ -8,7 +8,9 @@
 # binding (-DryRun:abc, -C with no value, a switch given twice, a bare - or --);
 # maint.bat's failure pause keeps that reason on screen. Keep the switches on
 # distinct first letters (Test-Maint.ps1 checks), so every one-letter
-# abbreviation stays unambiguous.
+# abbreviation stays unambiguous. That is why -Dism is not in param(): it
+# would share D with -DryRun and make -D die in binding as ambiguous. It
+# lands in $args instead and is picked out, by its full name only, in the try.
 param(
     # Checked inside the try below, not by ValidateSet: a binding error stops
     # the script before any of it runs, so a typo (maint.bat compcat) never
@@ -53,7 +55,7 @@ function Show-Usage {
     @"
 wsl-maint - Windows side
 
-usage: maint.bat <command> [-DryRun] [-Unattended] [-Verify] [-NoClean]
+usage: maint.bat <command> [-DryRun] [-Unattended] [-Verify] [-NoClean] [-Dism]
 
 commands:
   full        clean -> fstrim -> export -> zstd -> verify -> retention -> shutdown -> Optimize-VHD
@@ -62,6 +64,9 @@ commands:
   compact     shutdown + Optimize-VHD only
   winclean    Windows TEMP, %LOCALAPPDATA%\Temp, recycle bin, and app junk in
               %LOCALAPPDATA% older than winclean_age days (crash dumps, updater installers)
+              (-Dism on winclean: then the DISM component store cleanup, 5 to 40
+              minutes, admin; refused while a reboot is pending, runs only when
+              DISM's analysis recommends it, never /ResetBase)
   defender    Defender exclusions for WSL/Docker paths (-Verify to check only)
   audit       proxy to the WSL-side audit
   clean       proxy to the WSL-side clean
@@ -91,8 +96,13 @@ $failed = $false
 try {
     $commands = 'full', 'backup', 'compact', 'winclean', 'defender', 'audit', 'clean', 'docker', 'help'
     if ($Command -notin $commands) { throw ("unknown command '$Command'; one of: " + ($commands -join ', ')) }
+    # -Dism arrives in $args (see the comment above param()); every other
+    # entry there is a stray argument.
+    $Dism = $false
+    $stray = @()
+    foreach ($arg in $args) { if ("$arg" -eq '-Dism') { $Dism = $true } else { $stray += , $arg } }
     # .Count, not truthiness: @('') is falsy, so `backup ""` would slip through.
-    if ($args.Count) { throw ('unknown argument: ' + ($args -join ' ') + '; see maint.bat help') }
+    if ($stray.Count) { throw ('unknown argument: ' + ($stray -join ' ') + '; see maint.bat help') }
     # A second positional (`backup extra`, `backup D:\x`) binds to
     # -MaintConfig before it could reach $args, so only maint.bat's cfg:
     # prefix is accepted here and anything else is a stray argument.
@@ -112,6 +122,8 @@ try {
         if ($NoClean -and $Command -notin 'backup', 'full') { throw '-NoClean applies to backup and full only' }
         # Same for -Verify: `full -Verify` would otherwise back up and compact.
         if ($Verify -and $Command -ne 'defender') { throw '-Verify applies to defender only' }
+        # And -Dism: `full -Dism` would back up and compact and clean nothing.
+        if ($Dism -and $Command -ne 'winclean') { throw '-Dism applies to winclean only' }
     }
     switch ($Command) {
         'help'     { Show-Usage }
@@ -132,7 +144,13 @@ try {
             if ($DryRun) { $dockerArgs += '--dry-run' }
             Invoke-Wsl $dockerArgs
         }
-        'winclean' { . (Join-Path $PSScriptRoot 'win\WinClean.ps1'); Invoke-MaintWinClean -Config $cfg -DryRun:$DryRun }
+        'winclean' {
+            # DISM needs admin; checked up front, not half-way through after
+            # the quick steps. Plain winclean keeps running unelevated.
+            if ($Dism) { Assert-Admin }
+            . (Join-Path $PSScriptRoot 'win\WinClean.ps1')
+            Invoke-MaintWinClean -Config $cfg -DryRun:$DryRun -Dism:$Dism
+        }
         'defender' {
             # defender has no dry run; ignoring the switch would add the
             # exclusions for real behind an operator who asked to look first.

@@ -65,8 +65,8 @@ function Invoke-MaintCompact {
 
 $wincleanStub = @'
 function Invoke-MaintWinClean {
-    [CmdletBinding()] param([Parameter(Mandatory)][hashtable]$Config, [switch]$DryRun)
-    Add-Content -Path $env:MAINT_TEST_MARKER -Value "winclean dry=$DryRun age=$($Config.WinCleanAge)"
+    [CmdletBinding()] param([Parameter(Mandatory)][hashtable]$Config, [switch]$DryRun, [switch]$Dism)
+    Add-Content -Path $env:MAINT_TEST_MARKER -Value "winclean dry=$DryRun age=$($Config.WinCleanAge) dism=$Dism"
     if ($env:MAINT_TEST_THROW -eq 'winclean') { throw 'BOOM-WINCLEAN' }
 }
 '@
@@ -441,10 +441,51 @@ function Test-VerifyIsRefusedOutsideDefender {
     }
 }
 
+# -Dism: the component store cleanup, opt-in on winclean only, admin first.
+function Test-DismIsForwardedToWinCleanAfterTheAdminCheck {
+    $r = Invoke-MaintSandbox -Arguments @('winclean', '-Dism')
+    Assert-Eq 0 $r.ExitCode 'winclean -Dism exits 0'
+    Assert-Contains $r.Marker 'winclean dry=False age=14 dism=True' '-Dism reaches Invoke-MaintWinClean'
+    $lines = @($r.Marker -split "`r?`n" | Where-Object { $_ })
+    Assert-Eq 'assert-admin' $lines[0] 'the admin check comes before winclean starts'
+    $d = Invoke-MaintSandbox -Arguments @('winclean', '-Dism', '-DryRun')
+    Assert-Contains $d.Marker 'winclean dry=True age=14 dism=True' '-Dism -DryRun reaches winclean with both set'
+}
+
+function Test-PlainWinCleanHasNoDismAndNoAdminCheck {
+    $r = Invoke-MaintSandbox -Arguments @('winclean')
+    Assert-Eq 0 $r.ExitCode 'winclean exits 0'
+    Assert-Contains $r.Marker 'dism=False' 'plain winclean does not get -Dism'
+    Assert-NotContains $r.Marker 'assert-admin' 'plain winclean still runs unelevated'
+}
+
+# -Dism is not a param() entry: it would share its first letter with
+# -DryRun, and -D would die in binding as ambiguous.
+function Test-DismKeepsOneLetterDMeaningDryRun {
+    $r = Invoke-MaintSandbox -Arguments @('winclean', '-D')
+    Assert-Eq 0 $r.ExitCode 'winclean -D exits 0'
+    Assert-Contains $r.Marker 'winclean dry=True age=14 dism=False' '-D still means -DryRun, not -Dism'
+    $c = Invoke-MaintSandbox -Arguments @('winclean', '-dism')
+    Assert-Contains $c.Marker 'dism=True' '-Dism is case-insensitive like any switch'
+}
+
+# Like -Verify: `full -Dism` would otherwise back up and compact and never
+# clean the component store.
+function Test-DismIsRefusedOutsideWinClean {
+    foreach ($verb in @('full', 'compact', 'audit')) {
+        $r = Invoke-MaintSandbox -Arguments @($verb, '-Dism')
+        Assert-Eq 1 $r.ExitCode "$verb -Dism exits non-zero"
+        Assert-NotContains $r.Marker 'wsl ' "$verb -Dism: nothing reached WSL"
+        Assert-NotContains $r.Marker 'backup ' "$verb -Dism: the backup never started"
+        Assert-NotContains $r.Marker 'compact ' "$verb -Dism: compact never started"
+        Assert-Contains $r.Log '[err] -Dism applies to winclean only' "$verb -Dism: the logged reason names the switch"
+    }
+}
+
 # help acts on nothing, so the applicability refusals have nothing to guard:
 # `help -NoClean` used to exit 1. A stray argument is still refused.
 function Test-HelpIgnoresApplicabilitySwitches {
-    foreach ($switch in @('-NoClean', '-Verify')) {
+    foreach ($switch in @('-NoClean', '-Verify', '-Dism')) {
         $r = Invoke-MaintSandbox -Arguments @('help', $switch)
         Assert-Eq 0 $r.ExitCode "help $switch exits 0"
         Assert-Contains $r.Stdout 'wsl-maint - Windows side' "help $switch prints usage"
@@ -573,6 +614,10 @@ Test-HelpIgnoresApplicabilitySwitches
 Test-OneLetterSwitchesAreUnambiguous
 Test-CommonParametersAreRefusedAndLogged
 Test-SwitchesStartWithDistinctLetters
+Test-DismIsForwardedToWinCleanAfterTheAdminCheck
+Test-PlainWinCleanHasNoDismAndNoAdminCheck
+Test-DismKeepsOneLetterDMeaningDryRun
+Test-DismIsRefusedOutsideWinClean
 Test-ConfigOverrideVariableWinsOverRepoFile
 Test-ConfigOverrideReachesTheWslSideForEveryProxyVerb
 Test-MaintConfigSwitchSelectsTheOverrideAcrossTheUacRelaunch
