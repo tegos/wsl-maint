@@ -863,6 +863,16 @@ function Test-DismCleanupFailureFailsTheCommandWithItsExitCode {
     Assert-True $r.TempCleared 'TEMP stayed cleared'
 }
 
+# 3010 is ERROR_SUCCESS_REBOOT_REQUIRED: the cleanup worked and a reboot
+# finishes it. Success with a warn, and the measured gain still logged.
+function Test-DismCleanupNeedingARebootIsSuccessWithAWarn {
+    $lines = @(Get-DismAnalysisLines 'Yes') + @('[/StartComponentCleanup]out:The operation completed successfully.', '[/StartComponentCleanup]exit:3010')
+    $r = Invoke-DismScenario -Lines $lines -FreeSpace @(10, 11, 11, 14.5)
+    Assert-Null $r.Error 'exit 3010 does not fail the command'
+    Assert-Contains $r.Log '[warn] dism exited 3010: a reboot is needed to finish' 'the reboot is a warn line'
+    Assert-Contains $r.Log 'component store cleanup: C: free before 11 GB, after 14.5 GB (gained 3.5 GB)' 'the measured gain is still logged'
+}
+
 function Test-DismDryRunRunsTheAnalysisOnly {
     $r = Invoke-DismScenario -Lines (Get-DismAnalysisLines 'Yes') -DryRun
     Assert-Null $r.Error 'a dry run does not throw'
@@ -920,6 +930,7 @@ if ($script:DismFake) {
     Test-DismUnparseableAnalysisSkipsTheCleanupWithAWarn
     Test-DismAnalysisFailureFailsTheCommandWithItsExitCode
     Test-DismCleanupFailureFailsTheCommandWithItsExitCode
+    Test-DismCleanupNeedingARebootIsSuccessWithAWarn
     Test-DismDryRunRunsTheAnalysisOnly
     Test-DismDryRunWithRebootPendingSaysTheRunWouldBeRefused
     Test-PlainWinCleanNeverRunsDism

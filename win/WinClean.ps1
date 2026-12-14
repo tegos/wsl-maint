@@ -307,8 +307,9 @@ $script:DismExe = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\dis
 
 function Invoke-Dism {
     # Runs dism.exe and returns its stdout and stderr lines as strings; throws
-    # with the exit code on a non-zero exit. 'Continue' for just the native
-    # call, as Invoke-WslNoThrow does: under 'Stop', PS 5.1 turns the first
+    # with the exit code on a non-zero exit other than 3010 (reboot needed).
+    # 'Continue' for just the native call, as Invoke-WslNoThrow does: under
+    # 'Stop', PS 5.1 turns the first
     # stderr line of a redirected native process into a terminating
     # NativeCommandError before the exit code can be read.
     param([Parameter(Mandatory)][string[]]$Arguments)
@@ -324,6 +325,12 @@ function Invoke-Dism {
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevEap
+    }
+    # 3010 is ERROR_SUCCESS_REBOOT_REQUIRED: the operation succeeded and a
+    # reboot completes it. Every other non-zero code is a failure.
+    if ($code -eq 3010) {
+        Write-MaintLog -Level warn -Message "dism exited 3010: a reboot is needed to finish ($cmd)"
+        return $out
     }
     if ($code -ne 0) {
         $last = @($out | Where-Object { $_.Trim() }) | Select-Object -Last 1
