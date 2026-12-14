@@ -381,6 +381,15 @@ sharing violation. No data is damaged; close Docker Desktop and retry.
   app holds open stays and is a warn line; the run goes on. The freed total counts
   only files `Test-Path` no longer sees after the delete, never the pre-run sum.
   `-DryRun` lists each match with its size, then a `would free:` total.
+  After app junk, the NVIDIA App driver download cache
+  (`%ProgramData%\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts`, the
+  root taken from `%ProgramData%`) goes through the same deletion code, so the same age
+  gate, files-only, junction and read-back rules apply. It is a built-in target, not a
+  pattern: it lies outside `%LOCALAPPDATA%` and its depth varies by driver package, so
+  it is walked recursively. A link met behind another link is not entered, so a
+  junction looping back into the cache cannot make the walk run forever. Emptied
+  folders stay. Its totals are their own lines (`NVIDIA driver cache: freed ...`), and
+  a box without the folder gets no line at all.
   With `-Dism` (maint.ps1 asserts admin first; refused on any other command) the
   component store cleanup runs last, after the C: after line, so a refusal or a DISM
   failure cannot hide the quick steps' results. `Test-RebootPending` reads the CBS

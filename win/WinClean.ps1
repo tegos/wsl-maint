@@ -1,18 +1,21 @@
-# Windows-side cleanup: TEMP, app junk in %LOCALAPPDATA% and the recycle bin.
+# Windows-side cleanup: TEMP, app junk in %LOCALAPPDATA%, the NVIDIA App
+# driver cache in %ProgramData% and the recycle bin.
 # Dot-sourced by maint.ps1.
 #
 # Every statement through the "N entries" log line is read-only
-# (Get-ChildItem/Test-Path), and so is the app-junk walk (Get-AppJunkMatch).
-# The -DryRun gate sits immediately before the first side-effecting call in
-# each block (Remove-Item for TEMP, Remove-Item for app junk, then
+# (Get-ChildItem/Test-Path), and so are the app-junk and NVIDIA cache walks
+# (Get-AppJunkMatch, Get-TreeFileMatch). The -DryRun gate sits immediately
+# before the first side-effecting call in each block (Remove-Item for TEMP,
+# Remove-Item in Remove-AgedPlainFile for app junk and the NVIDIA cache, then
 # Clear-RecycleBin); nothing before those gates deletes anything.
 #
 # Targets: the user TEMP dir and %LOCALAPPDATA%\Temp (the same directory
 # unless TEMP was redirected; both are named in README and the usage text),
 # files matching $script:AppJunkPatterns or the owner's winclean_extra
-# (validated by Get-MaintConfig) untouched for winclean_age days, plus the
-# recycle bin. SoftwareDistribution\Download is deliberately not included:
-# Disk Cleanup already does it.
+# (validated by Get-MaintConfig) untouched for winclean_age days, old files in
+# the NVIDIA App driver cache under the same age gate, plus the recycle bin.
+# SoftwareDistribution\Download is deliberately not included: Disk Cleanup
+# already does it.
 #
 # DISM component store cleanup runs only with -Dism (winclean -Dism; maint.ps1
 # asserts admin for it), last, after every quick step has logged its outcome.
@@ -110,43 +113,74 @@ function Get-AppJunkMatch {
     }
 }
 
-function Invoke-AppJunkClean {
-    # Files under $Base (%LOCALAPPDATA%) matching $Patterns, untouched for
-    # $AgeDays. Only plain files are deleted, so no pattern can empty a tree
-    # or reach outside $Base: a plain directory match is skipped silently (an
-    # owner pattern ending in `*` matches folders on every run, a warn each
-    # time would be noise), a link or a file reached through one is skipped
-    # with a warning. The walk only ever steps from a directory to one of its
-    # listed children (Get-ChildItem returns no `..`), so a reparse point is
-    # the one way out, and those are refused here.
-    param([Parameter(Mandatory)][AllowEmptyString()][string]$Base, [Parameter(Mandatory)][string[]]$Patterns, [Parameter(Mandatory)][int]$AgeDays, [switch]$DryRun)
-    if (-not $Base -or -not (Test-Path -LiteralPath $Base -PathType Container)) { return }
-    $Base = [IO.Path]::GetFullPath($Base).TrimEnd('\')
+function Get-TreeFileMatch {
+    # Read-only. Every entry under $Base, recursively, in the same
+    # @{ Item; ViaLink } shape as Get-AppJunkMatch, so Remove-AgedPlainFile
+    # applies one set of rules to both. A junction or symlink is walked so
+    # what lies behind it is reported (ViaLink set), but a second link met
+    # behind the first is not entered: every cycle a link can make passes
+    # through a link, so the walk always ends. That link is still returned,
+    # and refused by the caller like any link.
+    param([Parameter(Mandatory)][string]$Base)
+    $level = @([pscustomobject]@{ Dir = $Base; ViaLink = $false })
+    while ($level.Count -gt 0) {
+        $next = @()
+        foreach ($node in $level) {
+            foreach ($child in @(Get-ChildItem -LiteralPath $node.Dir -Force -ErrorAction SilentlyContinue)) {
+                $isLink = Test-ReparsePoint $child
+                if ($child.PSIsContainer -and -not ($isLink -and $node.ViaLink)) {
+                    $next += [pscustomobject]@{ Dir = $child.FullName; ViaLink = ($node.ViaLink -or $isLink) }
+                }
+                [pscustomobject]@{ Item = $child; ViaLink = $node.ViaLink }
+            }
+        }
+        $level = $next
+    }
+}
+
+function Remove-AgedPlainFile {
+    # The one copy of the deletion rules for app junk and the NVIDIA driver
+    # cache. $Found holds @{ Item; ViaLink } from a read-only walk; $Label
+    # names the target in the total line ("app junk: freed ..."), $Scope the
+    # tree a link may lead out of in the skip warning.
+    # Only plain files untouched for $AgeDays are deleted, so no rule can
+    # empty a tree or reach outside the tree it walked: a plain directory is skipped
+    # silently (an owner pattern ending in `*` matches folders on every run,
+    # and a recursive walk lists every folder, a warn each time would be
+    # noise), a link or a file reached through one is skipped with a warning.
+    # A walk only ever steps from a directory to one of its listed children
+    # (Get-ChildItem returns no `..`), so a reparse point is the one way out,
+    # and those are refused here.
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Found,
+        [Parameter(Mandatory)][string]$Scope,
+        [Parameter(Mandatory)][string]$Label,
+        [Parameter(Mandatory)][int]$AgeDays,
+        [switch]$DryRun
+    )
     $cutoff = (Get-Date).AddDays(-$AgeDays)
 
     $seen = @{}
     $files = @()
-    foreach ($pattern in $Patterns) {
-        foreach ($m in @(Get-AppJunkMatch -Base $Base -Pattern $pattern)) {
-            $item = $m.Item
-            if ($seen.ContainsKey($item.FullName)) { continue }
-            $seen[$item.FullName] = $true
-            # A directory or junction is refused whatever its age: its
-            # LastWriteTime is the link's or the folder's own, not a sign of
-            # the content's, and it is never a delete candidate anyway.
-            $isLink = Test-ReparsePoint $item
-            if ($item.PSIsContainer -and -not $isLink) { continue }
-            if (-not $item.PSIsContainer -and $item.LastWriteTime -ge $cutoff) { continue }
-            if ($isLink) {
-                Write-MaintLog -Level warn -Message "skipped $($item.FullName): a junction or symlink"
-                continue
-            }
-            if ($m.ViaLink) {
-                Write-MaintLog -Level warn -Message "skipped $($item.FullName): reached through a junction or symlink, may be outside %LOCALAPPDATA%"
-                continue
-            }
-            $files += $item
+    foreach ($m in $Found) {
+        $item = $m.Item
+        if ($seen.ContainsKey($item.FullName)) { continue }
+        $seen[$item.FullName] = $true
+        # A directory or junction is refused whatever its age: its
+        # LastWriteTime is the link's or the folder's own, not a sign of
+        # the content's, and it is never a delete candidate anyway.
+        $isLink = Test-ReparsePoint $item
+        if ($item.PSIsContainer -and -not $isLink) { continue }
+        if (-not $item.PSIsContainer -and $item.LastWriteTime -ge $cutoff) { continue }
+        if ($isLink) {
+            Write-MaintLog -Level warn -Message "skipped $($item.FullName): a junction or symlink"
+            continue
         }
+        if ($m.ViaLink) {
+            Write-MaintLog -Level warn -Message "skipped $($item.FullName): reached through a junction or symlink, may be outside $Scope"
+            continue
+        }
+        $files += $item
     }
 
     if ($DryRun) {
@@ -155,7 +189,7 @@ function Invoke-AppJunkClean {
             $total += $f.Length
             Write-MaintLog -Message "DRY would delete $($f.FullName) ($(Format-Mb $f.Length))"
         }
-        Write-MaintLog -Message "DRY app junk would free: $(Format-Mb $total) ($($files.Count) files)"
+        Write-MaintLog -Message "DRY $Label would free: $(Format-Mb $total) ($($files.Count) files)"
         return
     }
 
@@ -175,7 +209,38 @@ function Invoke-AppJunkClean {
         $gone++
         Write-MaintLog -Message "deleted $($f.FullName) ($(Format-Mb $f.Length))"
     }
-    Write-MaintLog -Message "app junk: freed $(Format-Mb $freed) ($gone of $($files.Count) files)"
+    Write-MaintLog -Message "${Label}: freed $(Format-Mb $freed) ($gone of $($files.Count) files)"
+}
+
+function Invoke-AppJunkClean {
+    # Files under $Base (%LOCALAPPDATA%) matching $Patterns, untouched for
+    # $AgeDays, through Remove-AgedPlainFile's rules. A file two patterns
+    # match is listed and deleted once.
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Base, [Parameter(Mandatory)][string[]]$Patterns, [Parameter(Mandatory)][int]$AgeDays, [switch]$DryRun)
+    if (-not $Base -or -not (Test-Path -LiteralPath $Base -PathType Container)) { return }
+    $Base = [IO.Path]::GetFullPath($Base).TrimEnd('\')
+    $found = @(foreach ($pattern in $Patterns) { Get-AppJunkMatch -Base $Base -Pattern $pattern })
+    Remove-AgedPlainFile -Found $found -Scope '%LOCALAPPDATA%' -Label 'app junk' -AgeDays $AgeDays -DryRun:$DryRun
+}
+
+# The NVIDIA App driver download cache: driver installers and the files
+# unpacked from them, under %ProgramData% (resolved from the environment, so
+# a relocated ProgramData works and tests can sandbox it). A built-in target,
+# not a winclean_extra pattern: it lies outside the %LOCALAPPDATA% base
+# patterns are relative to, and its depth varies by driver package, which
+# one-segment-per-level patterns cannot express. Walked recursively, files
+# only; the folders NVIDIA App created are left in place.
+$script:NvidiaCacheRel = 'NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts'
+
+function Invoke-NvidiaCacheClean {
+    # A box without NVIDIA App has no such folder: no line, no warning.
+    param([Parameter(Mandatory)][int]$AgeDays, [switch]$DryRun)
+    if (-not $env:ProgramData) { return }
+    $base = Join-Path $env:ProgramData $script:NvidiaCacheRel
+    if (-not (Test-Path -LiteralPath $base -PathType Container)) { return }
+    $base = [IO.Path]::GetFullPath($base).TrimEnd('\')
+    $found = @(Get-TreeFileMatch -Base $base)
+    Remove-AgedPlainFile -Found $found -Scope 'the NVIDIA driver cache' -Label 'NVIDIA driver cache' -AgeDays $AgeDays -DryRun:$DryRun
 }
 
 function Test-RebootPending {
@@ -311,6 +376,7 @@ function Invoke-MaintWinClean {
     $patterns = @($script:AppJunkPatterns)
     if ($Config.WinCleanExtra) { $patterns += @($Config.WinCleanExtra) }
     Invoke-AppJunkClean -Base $env:LOCALAPPDATA -Patterns $patterns -AgeDays $Config.WinCleanAge -DryRun:$DryRun
+    Invoke-NvidiaCacheClean -AgeDays $Config.WinCleanAge -DryRun:$DryRun
 
     if ($DryRun) {
         Write-MaintLog -Message 'DRY would empty the recycle bin'

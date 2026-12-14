@@ -3,8 +3,9 @@
 # LOGIC-ONLY COVERAGE for the deletion itself: Remove-Item is shadowed to a
 # recorder that REFUSES any path outside the system temp root, and
 # Clear-RecycleBin is shadowed to a counter so the operator's real recycle bin
-# is never emptied by a test run. $env:TEMP and $env:LOCALAPPDATA are pointed
-# at per-test sandboxes, so the only files this file can touch are ones it
+# is never emptied by a test run. $env:TEMP, $env:LOCALAPPDATA and
+# $env:ProgramData are pointed at per-test sandboxes (ProgramData at a missing
+# directory unless a test builds an NVIDIA cache in it), so the only files this file can touch are ones it
 # created itself.
 #
 # The -Dism step runs against FakeExe.ps1's REAL native stand-in compiled as
@@ -130,8 +131,11 @@ function New-JunkFile {
 }
 
 function Invoke-WinCleanScenario {
-    param([string]$TempDir, [string]$LocalAppData, [switch]$DryRun, [string]$Locked, $RecycleError, [int]$Age = 14, [string[]]$Extra = @(),
+    param([string]$TempDir, [string]$LocalAppData, [string]$ProgramData, [switch]$DryRun, [string]$Locked, $RecycleError, [int]$Age = 14, [string[]]$Extra = @(),
         [switch]$Dism, [switch]$RebootPending, [double[]]$FreeSpace = @())
+    # Never the real ProgramData: a box with NVIDIA App installed would have
+    # its driver cache walked (and the Remove-Item guard would throw on it).
+    if (-not $ProgramData) { $ProgramData = Join-Path $script:TempRoot 'wsl-maint-no-programdata' }
     $script:Removed = @()
     $script:RebootPending = [bool]$RebootPending
     $script:FreeSpace = @($FreeSpace)
@@ -142,12 +146,15 @@ function Invoke-WinCleanScenario {
 
     $oldTemp = $env:TEMP
     $oldLad = $env:LOCALAPPDATA
+    $oldPd = $env:ProgramData
     $env:TEMP = $TempDir
     $env:LOCALAPPDATA = $LocalAppData
+    $env:ProgramData = $ProgramData
     $err = $null
     try { Invoke-MaintWinClean -Config @{ WinCleanAge = $Age; WinCleanExtra = $Extra } -DryRun:$DryRun -Dism:$Dism } catch { $err = "$_" } finally {
         $env:TEMP = $oldTemp
         $env:LOCALAPPDATA = $oldLad
+        $env:ProgramData = $oldPd
         $script:LockedPattern = $null
         $script:RecycleBinError = $null
         $script:RebootPending = $false
@@ -607,6 +614,109 @@ function Test-AppJunkBracketsInAPatternAreLiteral {
     } finally { Remove-TestDir $lad }
 }
 
+# --- NVIDIA App driver download cache in %ProgramData% -----------------------
+$script:NvidiaRel = 'NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts'
+
+# A sandbox ProgramData holding an NVIDIA cache tree: an old installer, the
+# files unpacked from it a few levels deep, and a driver downloaded yesterday.
+function New-NvidiaSandbox {
+    $pd = New-TestDir 'winclean-pd'
+    $cache = Join-Path $pd $script:NvidiaRel
+    [pscustomobject]@{
+        Root      = $pd
+        Cache     = $cache
+        Installer = New-JunkFile $cache 'grd\581.57\581.57-desktop.exe' -Bytes 2MB
+        Unpacked  = New-JunkFile $cache 'grd\581.57\unpacked\Display.Driver\nvlddmkm.sys' -Bytes 1MB
+        Fresh     = New-JunkFile $cache 'grd\590.10\590.10-desktop.exe' -Bytes 1MB -AgeDays 1
+    }
+}
+
+function Test-NvidiaCacheOldFilesAreDeletedFreshKeptFoldersLeft {
+    $n = New-NvidiaSandbox
+    try {
+        $r = Invoke-WinCleanScenario -TempDir (Join-Path $n.Root 'no-such-dir') -LocalAppData (Join-Path $n.Root 'no-lad') -ProgramData $n.Root
+
+        Assert-Null $r.Error 'a real run does not throw'
+        Assert-FileMissing $n.Installer 'an old driver installer is deleted'
+        Assert-FileMissing $n.Unpacked 'an old file several levels deep is deleted'
+        Assert-FileExists $n.Fresh 'a driver downloaded yesterday is kept'
+        Assert-True (Test-Path -LiteralPath (Join-Path $n.Cache 'grd\581.57\unpacked\Display.Driver') -PathType Container) 'the emptied folders are left in place'
+        Assert-Eq 2 $r.Removed.Count 'only the two old files went through Remove-Item'
+        Assert-Contains $r.Log "deleted $($n.Installer) (2.0 MB)" 'each deletion is logged with its size'
+        Assert-Contains $r.Log 'NVIDIA driver cache: freed 3.0 MB (2 of 2 files)' 'the NVIDIA total has its own line'
+        Assert-NotContains $r.Log 'app junk: freed 3.0 MB' 'the NVIDIA bytes are not counted as app junk'
+        Assert-Eq 1 $r.Recycled 'the run still goes on to the recycle bin'
+    } finally { Remove-TestDir $n.Root }
+}
+
+function Test-NvidiaCacheDryRunListsOldFilesAndTotalDeletesNothing {
+    $n = New-NvidiaSandbox
+    try {
+        $r = Invoke-WinCleanScenario -TempDir (Join-Path $n.Root 'no-such-dir') -LocalAppData (Join-Path $n.Root 'no-lad') -ProgramData $n.Root -DryRun
+
+        Assert-Null $r.Error '-DryRun does not throw'
+        Assert-Eq 0 $r.Removed.Count '-DryRun deletes nothing'
+        foreach ($f in $n.Installer, $n.Unpacked, $n.Fresh) { Assert-FileExists $f "still there: $f" }
+        Assert-Contains $r.Log "DRY would delete $($n.Installer) (2.0 MB)" 'the old installer is listed with its size'
+        Assert-Contains $r.Log "DRY would delete $($n.Unpacked) (1.0 MB)" 'a deep unpacked file is listed with its size'
+        Assert-NotContains $r.Log '590.10' 'the fresh driver is not listed'
+        Assert-Contains $r.Log 'DRY NVIDIA driver cache would free: 3.0 MB (2 files)' 'the NVIDIA total is its own estimate line'
+    } finally { Remove-TestDir $n.Root }
+}
+
+# Remove-Item runs with -ErrorAction SilentlyContinue: a file NVIDIA App holds
+# open is a warn line and its bytes are not freed.
+function Test-NvidiaCacheLockedFileIsAWarnAndNotCountedAsFreed {
+    $n = New-NvidiaSandbox
+    try {
+        $r = Invoke-WinCleanScenario -TempDir (Join-Path $n.Root 'no-such-dir') -LocalAppData (Join-Path $n.Root 'no-lad') -ProgramData $n.Root -Locked '*\581.57-desktop.exe'
+
+        Assert-Null $r.Error 'a locked file does not abort the run'
+        Assert-FileExists $n.Installer 'the locked installer survives'
+        Assert-FileMissing $n.Unpacked 'the other old file is still deleted'
+        Assert-Contains $r.Log "[warn] $($n.Installer) : not deleted (locked or in use)" 'the locked file is a warn line'
+        Assert-Contains $r.Log 'NVIDIA driver cache: freed 1.0 MB (1 of 2 files)' 'the 2 MB still on disk is not counted as freed'
+        Assert-Eq 1 $r.Recycled 'the run still goes on to the recycle bin'
+    } finally { Remove-TestDir $n.Root }
+}
+
+# A folder in the cache linked to another drive: the file behind it lies
+# outside the cache, so it is reported, never deleted. A junction back to the
+# cache itself must not make the recursive walk loop.
+function Test-NvidiaCacheFileBehindAJunctionIsSkippedWithAWarn {
+    $n = New-NvidiaSandbox
+    $outside = New-TestDir 'winclean-outside'
+    $behind = New-JunkFile $outside 'driver.exe'
+    try {
+        New-Item -ItemType Junction -Path (Join-Path $n.Cache 'grd\moved') -Target $outside | Out-Null
+        New-Item -ItemType Junction -Path (Join-Path $n.Cache 'loop') -Target $n.Cache | Out-Null
+        $seen = Join-Path $n.Cache 'grd\moved\driver.exe'
+
+        $r = Invoke-WinCleanScenario -TempDir (Join-Path $n.Root 'no-such-dir') -LocalAppData (Join-Path $n.Root 'no-lad') -ProgramData $n.Root
+
+        Assert-Null $r.Error 'a junction in the cache does not throw'
+        Assert-FileExists $behind 'the file behind the junction survives'
+        Assert-True (Test-Path -LiteralPath (Join-Path $n.Cache 'loop')) 'the looping junction survives'
+        Assert-NotContains $r.Log 'loop\loop\' 'a link met behind a link is not entered, so the loop is walked once'
+        Assert-Contains $r.Log "[warn] skipped ${seen}: reached through a junction or symlink" 'the skip is a warn line naming the path'
+        Assert-FileMissing $n.Installer 'files outside the junction are still deleted'
+        Assert-Contains $r.Log 'NVIDIA driver cache: freed 3.0 MB (2 of 2 files)' 'nothing behind a junction is counted'
+    } finally { Remove-TestDir $n.Root; Remove-TestDir $outside }
+}
+
+# The public repo runs on boxes without NVIDIA App: no folder, no line.
+function Test-NvidiaCacheMissingFolderIsSilent {
+    $pd = New-TestDir 'winclean-pd'
+    try {
+        $r = Invoke-WinCleanScenario -TempDir (Join-Path $pd 'no-such-dir') -LocalAppData (Join-Path $pd 'no-lad') -ProgramData $pd
+        Assert-Null $r.Error 'a missing NVIDIA folder is not an error'
+        Assert-NotContains $r.Log 'NVIDIA' 'no NVIDIA line at all'
+        Assert-NotContains $r.Log '[warn]' 'no warning'
+        $r = Invoke-WinCleanScenario -TempDir (Join-Path $pd 'no-such-dir') -LocalAppData (Join-Path $pd 'no-lad') -ProgramData $pd -DryRun
+        Assert-NotContains $r.Log 'NVIDIA' '-DryRun prints no NVIDIA line either'
+    } finally { Remove-TestDir $pd }
+}
+
 # --- -Dism: component store cleanup --------------------------------------------
 # Runs Invoke-WinCleanScenario with the fake dism.exe first on PATH, scripted
 # by $Lines; .Calls is the argv of every dism.exe run, one per line. $Temp
@@ -732,6 +842,11 @@ Test-AppJunkUnderABracketedLocalAppDataIsMatchedLiterally
 Test-AppJunkExtraPatternIsListedAndDeletedLikeTheBuiltIns
 Test-AppJunkExtraPatternKeepsTheRefusals
 Test-AppJunkBracketsInAPatternAreLiteral
+Test-NvidiaCacheOldFilesAreDeletedFreshKeptFoldersLeft
+Test-NvidiaCacheDryRunListsOldFilesAndTotalDeletesNothing
+Test-NvidiaCacheLockedFileIsAWarnAndNotCountedAsFreed
+Test-NvidiaCacheFileBehindAJunctionIsSkippedWithAWarn
+Test-NvidiaCacheMissingFolderIsSilent
 if ($script:DismFake) {
     Test-DismRebootPendingRefusesAndNeverCallsDism
     Test-DismNotRecommendedRunsTheAnalysisOnly

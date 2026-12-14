@@ -63,7 +63,8 @@ commands:
               (-NoClean on backup/full: skip the clean, e.g. for a first backup)
   compact     shutdown + Optimize-VHD only
   winclean    Windows TEMP, %LOCALAPPDATA%\Temp, recycle bin, and app junk in
-              %LOCALAPPDATA% older than winclean_age days (crash dumps, updater installers)
+              %LOCALAPPDATA% older than winclean_age days (crash dumps, updater installers),
+              old files in the NVIDIA App driver cache under %ProgramData%
               (-Dism on winclean: then the DISM component store cleanup, 5 to 40
               minutes, admin; refused while a reboot is pending, runs only when
               DISM's analysis recommends it, never /ResetBase)
