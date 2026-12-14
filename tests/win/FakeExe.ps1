@@ -94,9 +94,9 @@ function Get-FakeExeMarkerPath {
 
 # Runs $Script with $Dir first on PATH and the fake scripted by $Lines.
 # Throws a TEST GUARD before running $Script if $Name (wsl.exe by default)
-# does not resolve into $Dir. PATH and both env vars are restored in finally, so a throwing
-# assertion cannot leak the fake into the next test. Returns whatever $Script
-# returns.
+# does not resolve into $Dir. PATH and both env vars are restored in
+# finally, so a throwing assertion cannot leak the fake into the next test.
+# Returns whatever $Script returns.
 function Invoke-WithFakeExe {
     param(
         [Parameter(Mandatory)][string]$Dir,

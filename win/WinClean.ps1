@@ -309,9 +309,9 @@ function Invoke-Dism {
     # Runs dism.exe and returns its stdout and stderr lines as strings; throws
     # with the exit code on a non-zero exit other than 3010 (reboot needed).
     # 'Continue' for just the native call, as Invoke-WslNoThrow does: under
-    # 'Stop', PS 5.1 turns the first
-    # stderr line of a redirected native process into a terminating
-    # NativeCommandError before the exit code can be read.
+    # 'Stop', PS 5.1 turns the first stderr line of a redirected native
+    # process into a terminating NativeCommandError before the exit code can
+    # be read.
     param([Parameter(Mandatory)][string[]]$Arguments)
     $cmd = 'dism ' + ($Arguments -join ' ')
     if (-not $script:DismExe -or -not (Test-Path -LiteralPath $script:DismExe -PathType Leaf)) {

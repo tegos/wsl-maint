@@ -5,8 +5,8 @@
 # Clear-RecycleBin is shadowed to a counter so the operator's real recycle bin
 # is never emptied by a test run. $env:TEMP, $env:LOCALAPPDATA and
 # $env:ProgramData are pointed at per-test sandboxes (ProgramData at a missing
-# directory unless a test builds an NVIDIA cache in it), so the only files this file can touch are ones it
-# created itself.
+# directory unless a test builds an NVIDIA cache in it), so the only files
+# this file can touch are ones it created itself.
 #
 # The -Dism step runs against FakeExe.ps1's REAL native stand-in compiled as
 # dism.exe: $script:DismExe (production: the System32 path) is pointed at it,
@@ -861,6 +861,9 @@ function Test-DismCleanupFailureFailsTheCommandWithItsExitCode {
     Assert-Contains $r.Calls '/StartComponentCleanup' 'the cleanup was attempted'
     Assert-Match $r.Error 'exited -2146498554' 'the failure names the exit code'
     Assert-True $r.TempCleared 'TEMP stayed cleared'
+    Assert-Eq 1 $r.Recycled 'the recycle bin stayed emptied'
+    Assert-Match $r.Log 'app junk: freed' 'the app junk outcome is still logged'
+    Assert-Match $r.Log 'C: free after: .* GB \(gained' 'the winclean C: gain is still logged'
 }
 
 # 3010 is ERROR_SUCCESS_REBOOT_REQUIRED: the cleanup worked and a reboot
