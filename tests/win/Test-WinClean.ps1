@@ -9,9 +9,10 @@
 # created itself.
 #
 # The -Dism step runs against FakeExe.ps1's REAL native stand-in compiled as
-# dism.exe and put first on PATH (Invoke-WithFakeExe refuses to run unless
+# dism.exe: $script:DismExe (production: the System32 path) is pointed at it,
+# and it is also put first on PATH (Invoke-WithFakeExe refuses to run unless
 # dism.exe resolves to it), so the real component store cleanup never runs
-# here. The reboot-pending check is shadowed to a script variable.
+# here, even if production looked dism.exe up on PATH. The reboot-pending check is shadowed to a script variable.
 #
 # The first test is a hard precondition: if either shadow is NOT in effect the
 # file bails out immediately rather than running the destructive cases.
@@ -24,6 +25,8 @@ $repo = Split-Path -Parent (Split-Path -Parent $here)
 # shadowed below, after it, so the shadows win.
 . (Join-Path $repo 'win\Common.ps1')
 . (Join-Path $repo 'win\WinClean.ps1')
+# The dism.exe path production would use, before any test points it at the fake.
+$script:DefaultDismExe = $script:DismExe
 
 $script:TempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $script:Removed = @()
@@ -763,10 +766,16 @@ function Test-NvidiaCacheMissingFolderIsSilent {
 # Runs Invoke-WinCleanScenario with the fake dism.exe first on PATH, scripted
 # by $Lines; .Calls is the argv of every dism.exe run, one per line. $Temp
 # holds two files, so .TempCleared tells whether the TEMP step ran.
+# The fake is also first on PATH, so a call that resolved dism.exe through
+# PATH would reach it too; $DismExe (default: the fake's full path) is what
+# production is told to run.
 function Invoke-DismScenario {
-    param([string[]]$Lines = @(), [switch]$NoDism, [switch]$DryRun, [switch]$RebootPending, [double[]]$FreeSpace = @())
+    param([string[]]$Lines = @(), [switch]$NoDism, [switch]$DryRun, [switch]$RebootPending, [double[]]$FreeSpace = @(),
+        [string]$DismExe = (Join-Path $script:DismFake 'dism.exe'))
     $t = New-CleanSandbox -Files 2 -Prefix 'd'
     $lad = New-TestDir 'winclean-lad'
+    $prevDism = $script:DismExe
+    $script:DismExe = $DismExe
     try {
         $r = Invoke-WithFakeExe -Dir $script:DismFake -Name 'dism.exe' -Lines $Lines -Script {
             Invoke-WinCleanScenario -TempDir $t -LocalAppData $lad -Dism:(-not $NoDism) -DryRun:$DryRun `
@@ -775,7 +784,21 @@ function Invoke-DismScenario {
         $r | Add-Member -NotePropertyName Calls -NotePropertyValue (Get-FakeExeCalls $script:DismFake)
         $r | Add-Member -NotePropertyName TempCleared -NotePropertyValue ((Get-ChildItem -LiteralPath $t -Force).Count -eq 0)
         $r
-    } finally { Remove-TestDir $t; Remove-TestDir $lad }
+    } finally { $script:DismExe = $prevDism; Remove-TestDir $t; Remove-TestDir $lad }
+}
+
+# dism.exe is run by its full System32 path, never looked up on PATH, where
+# a planted dism.exe in an earlier PATH dir would run elevated.
+function Test-DismDefaultPathIsSystem32 {
+    Assert-Eq "$env:SystemRoot\System32\dism.exe" $script:DefaultDismExe 'production runs dism.exe from System32'
+}
+
+function Test-DismMissingAtItsPathFailsAndPathIsNotSearched {
+    $missing = Join-Path $script:DismFake 'no-such\dism.exe'
+    $r = Invoke-DismScenario -Lines (Get-DismAnalysisLines 'Yes') -DismExe $missing
+    Assert-Contains $r.Error "dism.exe not found at $missing" 'a missing dism.exe is a clear error naming the path'
+    Assert-Eq '' $r.Calls 'the dism.exe on PATH was never run'
+    Assert-True $r.TempCleared 'TEMP was still cleared first'
 }
 
 function Test-DismRebootPendingRefusesAndNeverCallsDism {
@@ -900,6 +923,8 @@ if ($script:DismFake) {
     Test-DismDryRunRunsTheAnalysisOnly
     Test-DismDryRunWithRebootPendingSaysTheRunWouldBeRefused
     Test-PlainWinCleanNeverRunsDism
+    Test-DismDefaultPathIsSystem32
+    Test-DismMissingAtItsPathFailsAndPathIsNotSearched
     Remove-TestDir $script:DismFake
 }
 

@@ -300,6 +300,11 @@ function Test-RebootPending {
 $script:DismAnalyzeArgs = @('/English', '/Online', '/Cleanup-Image', '/AnalyzeComponentStore')
 $script:DismCleanupArgs = @('/English', '/Online', '/Cleanup-Image', '/StartComponentCleanup')
 
+# dism.exe by its full System32 path, never looked up on PATH: an elevated
+# run must not pick up a dism.exe planted in an earlier PATH directory. Tests
+# point this at their fake; nothing falls back to PATH when it is missing.
+$script:DismExe = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\dism.exe' } else { '' }
+
 function Invoke-Dism {
     # Runs dism.exe and returns its stdout and stderr lines as strings; throws
     # with the exit code on a non-zero exit. 'Continue' for just the native
@@ -308,11 +313,14 @@ function Invoke-Dism {
     # NativeCommandError before the exit code can be read.
     param([Parameter(Mandatory)][string[]]$Arguments)
     $cmd = 'dism ' + ($Arguments -join ' ')
+    if (-not $script:DismExe -or -not (Test-Path -LiteralPath $script:DismExe -PathType Leaf)) {
+        throw "dism.exe not found at $($script:DismExe) (expected in %SystemRoot%\System32); component store cleanup not run"
+    }
     Write-MaintLog -Message $cmd
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $out = @(& dism.exe @Arguments 2>&1 | ForEach-Object { [string]$_ })
+        $out = @(& $script:DismExe @Arguments 2>&1 | ForEach-Object { [string]$_ })
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prevEap
