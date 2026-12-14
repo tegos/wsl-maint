@@ -11,8 +11,18 @@
 # unless TEMP was redirected; both are named in README and the usage text),
 # files matching $script:AppJunkPatterns or the owner's winclean_extra
 # (validated by Get-MaintConfig) untouched for winclean_age days, plus the
-# recycle bin. SoftwareDistribution\Download and DISM component cleanup
-# are deliberately not included: admin-only, opt-in, never run.
+# recycle bin. SoftwareDistribution\Download is deliberately not included:
+# Disk Cleanup already does it.
+#
+# DISM component store cleanup runs only with -Dism (winclean -Dism; maint.ps1
+# asserts admin for it), last, after every quick step has logged its outcome.
+# It was left out until 2026-12-13, when C: filled up with 8.49 GB of
+# component store backups that Windows' own scheduled cleanup had not
+# removed. Opt-in because it takes 5 to 40 minutes and needs admin, so plain
+# winclean and full never run it. It is refused while a reboot is pending
+# (a cleanup started then sat at 0% CPU for 35 minutes), runs only when
+# DISM's own analysis recommends it, and never passes /ResetBase, so
+# installed updates stay uninstallable.
 #
 # Files in use are skipped by -ErrorAction SilentlyContinue, matching the
 # behaviour of the del /q /f /s the old batch file used.
@@ -168,8 +178,105 @@ function Invoke-AppJunkClean {
     Write-MaintLog -Message "app junk: freed $(Format-Mb $freed) ($gone of $($files.Count) files)"
 }
 
+function Test-RebootPending {
+    # Windows servicing has a reboot pending: the CBS RebootPending key exists.
+    # The one place that reads it, so tests can shadow this function. Other
+    # pending-reboot signals (Windows Update RebootRequired,
+    # PendingFileRenameOperations) were not seen to stall DISM and are ignored.
+    Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
+}
+
+# The only two DISM command lines winclean runs. Fixed arrays, so no code
+# path can add /ResetBase. /English keeps the output parseable on a
+# localized Windows.
+$script:DismAnalyzeArgs = @('/English', '/Online', '/Cleanup-Image', '/AnalyzeComponentStore')
+$script:DismCleanupArgs = @('/English', '/Online', '/Cleanup-Image', '/StartComponentCleanup')
+
+function Invoke-Dism {
+    # Runs dism.exe and returns its stdout and stderr lines as strings; throws
+    # with the exit code on a non-zero exit. 'Continue' for just the native
+    # call, as Invoke-WslNoThrow does: under 'Stop', PS 5.1 turns the first
+    # stderr line of a redirected native process into a terminating
+    # NativeCommandError before the exit code can be read.
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    $cmd = 'dism ' + ($Arguments -join ' ')
+    Write-MaintLog -Message $cmd
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = @(& dism.exe @Arguments 2>&1 | ForEach-Object { [string]$_ })
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($code -ne 0) {
+        $last = @($out | Where-Object { $_.Trim() }) | Select-Object -Last 1
+        throw ("dism exited $code" + ": $cmd" + $(if ($last) { " ($($last.Trim()))" } else { '' }))
+    }
+    $out
+}
+
+function Get-DismAnalysisField {
+    # The value of a `Name : value` line in /AnalyzeComponentStore output, or
+    # $null when there is no such line.
+    param([string[]]$Lines, [Parameter(Mandatory)][string]$Name)
+    foreach ($l in $Lines) {
+        if ($l -match ('^\s*' + [regex]::Escape($Name) + '\s*:\s*(.*?)\s*$')) { return $Matches[1] }
+    }
+    $null
+}
+
+function Invoke-ComponentStoreCleanup {
+    # Analysis first, cleanup only when DISM recommends it. A pending reboot
+    # throws before dism.exe starts (dry run: says so instead). An analysis
+    # without a Yes/No verdict (a new build, a changed message) is "unknown":
+    # a warn line and no cleanup, never a guess.
+    param([switch]$DryRun)
+    if (Test-RebootPending) {
+        $reason = 'Windows has a reboot pending (CBS RebootPending); reboot first, then rerun winclean -Dism'
+        if ($DryRun) {
+            Write-MaintLog -Level warn -Message "DRY a real run would be refused: $reason"
+            return
+        }
+        throw "component store cleanup refused: $reason"
+    }
+
+    $analysis = Invoke-Dism $script:DismAnalyzeArgs
+    $recommended = Get-DismAnalysisField $analysis 'Component Store Cleanup Recommended'
+    $figures = @(
+        @('actual size', 'Actual Size of Component Store'),
+        @('backups and disabled features', 'Backups and Disabled Features'),
+        @('reclaimable packages', 'Number of Reclaimable Packages')
+    ) | ForEach-Object {
+        $v = Get-DismAnalysisField $analysis $_[1]
+        if ($null -eq $v) { $v = '?' }
+        "$($_[0]) $v"
+    }
+    $verdict = if ($recommended -in 'Yes', 'No') { $recommended } else { 'unknown' }
+    Write-MaintLog -Message ('component store: ' + ($figures -join ', ') + ", cleanup recommended: $verdict")
+
+    if ($verdict -eq 'unknown') {
+        Write-MaintLog -Level warn -Message 'component store cleanup recommendation unknown (no Yes/No line in the dism analysis), skipped'
+        return
+    }
+    if ($verdict -eq 'No') {
+        Write-MaintLog -Message 'component store cleanup not recommended, skipped'
+        return
+    }
+    if ($DryRun) {
+        Write-MaintLog -Message 'DRY would run dism /StartComponentCleanup (5 to 40 minutes)'
+        return
+    }
+
+    # Measured, not DISM's own figure: the free space DISM's run left on C:.
+    $before = Get-FreeSpaceGb -DriveLetter 'C'
+    Invoke-Dism $script:DismCleanupArgs | Out-Null
+    $after = Get-FreeSpaceGb -DriveLetter 'C'
+    Write-MaintLog -Message "component store cleanup: C: free before $before GB, after $after GB (gained $([math]::Round($after - $before, 2)) GB)"
+}
+
 function Invoke-MaintWinClean {
-    param([Parameter(Mandatory)][hashtable]$Config, [switch]$DryRun)
+    param([Parameter(Mandatory)][hashtable]$Config, [switch]$DryRun, [switch]$Dism)
 
     $before = Get-FreeSpaceGb -DriveLetter 'C'
     Write-MaintLog -Message "C: free before: $before GB"
@@ -233,4 +340,8 @@ function Invoke-MaintWinClean {
 
     $after = Get-FreeSpaceGb -DriveLetter 'C'
     Write-MaintLog -Message "C: free after: $after GB (gained $([math]::Round($after - $before, 2)) GB)"
+
+    # Last, after every quick step has logged its outcome, so a refusal or a
+    # DISM failure cannot hide or undo them.
+    if ($Dism) { Invoke-ComponentStoreCleanup -DryRun:$DryRun }
 }

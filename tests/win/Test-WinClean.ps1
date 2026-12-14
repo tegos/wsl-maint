@@ -7,6 +7,11 @@
 # at per-test sandboxes, so the only files this file can touch are ones it
 # created itself.
 #
+# The -Dism step runs against FakeExe.ps1's REAL native stand-in compiled as
+# dism.exe and put first on PATH (Invoke-WithFakeExe refuses to run unless
+# dism.exe resolves to it), so the real component store cleanup never runs
+# here. The reboot-pending check is shadowed to a script variable.
+#
 # The first test is a hard precondition: if either shadow is NOT in effect the
 # file bails out immediately rather than running the destructive cases.
 
@@ -53,7 +58,56 @@ function Clear-RecycleBin {
 }
 
 function Write-MaintLog { param([string]$Level = 'info', [string]$Message) $script:Logs += "[$Level] $Message" }
-function Get-FreeSpaceGb { param($DriveLetter) 42.5 }
+# Replays $script:FreeSpace one reading per call, then 42.5 once it runs out.
+$script:FreeSpace = @()
+function Get-FreeSpaceGb {
+    param($DriveLetter)
+    if ($script:FreeSpace.Count -eq 0) { return 42.5 }
+    $v = $script:FreeSpace[0]
+    $script:FreeSpace = @($script:FreeSpace | Select-Object -Skip 1)
+    $v
+}
+$script:RebootPending = $false
+function Test-RebootPending { $script:RebootPending }
+
+. (Join-Path $here 'FakeExe.ps1')
+try {
+    $script:DismFake = New-FakeNativeExe -Name 'dism.exe'
+} catch {
+    $script:DismFake = $null
+    [Console]::Out.WriteLine("  SKIP the -Dism cases in Test-WinClean.ps1: cannot build or run the fake dism.exe ($_)")
+}
+
+# What `dism /English /Online /Cleanup-Image /AnalyzeComponentStore` printed
+# on the owner's box on 2026-12-13, as FakeExe script lines.
+function Get-DismAnalysisLines {
+    param([string]$Recommended = 'Yes')
+    @(
+        'out:Deployment Image Servicing and Management tool',
+        'out:Version: 10.0.26100.1',
+        'out:',
+        'out:Image Version: 10.0.26100.2605',
+        'out:',
+        'out:[==========================100.0%==========================]',
+        'out:',
+        'out:Component Store (WinSxS) information:',
+        'out:',
+        'out:Windows Explorer Reported Size of Component Store : 19.42 GB',
+        'out:',
+        'out:Actual Size of Component Store : 16.59 GB',
+        'out:',
+        'out:    Shared with Windows : 6.85 GB',
+        'out:    Backups and Disabled Features : 8.49 GB',
+        'out:    Cache and Temporary Data : 1.24 GB',
+        'out:',
+        'out:Date of Last Cleanup : 2026-12-13 10:02:11',
+        'out:',
+        'out:Number of Reclaimable Packages : 7',
+        "out:Component Store Cleanup Recommended : $Recommended",
+        'out:',
+        'out:The operation completed successfully.'
+    )
+}
 
 function New-CleanSandbox {
     param([int]$Files = 3, [string]$Prefix = 'f')
@@ -76,8 +130,11 @@ function New-JunkFile {
 }
 
 function Invoke-WinCleanScenario {
-    param([string]$TempDir, [string]$LocalAppData, [switch]$DryRun, [string]$Locked, $RecycleError, [int]$Age = 14, [string[]]$Extra = @())
+    param([string]$TempDir, [string]$LocalAppData, [switch]$DryRun, [string]$Locked, $RecycleError, [int]$Age = 14, [string[]]$Extra = @(),
+        [switch]$Dism, [switch]$RebootPending, [double[]]$FreeSpace = @())
     $script:Removed = @()
+    $script:RebootPending = [bool]$RebootPending
+    $script:FreeSpace = @($FreeSpace)
     $script:RecycleBinCleared = 0
     $script:Logs = @()
     $script:LockedPattern = $Locked
@@ -88,11 +145,13 @@ function Invoke-WinCleanScenario {
     $env:TEMP = $TempDir
     $env:LOCALAPPDATA = $LocalAppData
     $err = $null
-    try { Invoke-MaintWinClean -Config @{ WinCleanAge = $Age; WinCleanExtra = $Extra } -DryRun:$DryRun } catch { $err = "$_" } finally {
+    try { Invoke-MaintWinClean -Config @{ WinCleanAge = $Age; WinCleanExtra = $Extra } -DryRun:$DryRun -Dism:$Dism } catch { $err = "$_" } finally {
         $env:TEMP = $oldTemp
         $env:LOCALAPPDATA = $oldLad
         $script:LockedPattern = $null
         $script:RecycleBinError = $null
+        $script:RebootPending = $false
+        $script:FreeSpace = @()
     }
     [pscustomobject]@{
         Error    = $err
@@ -548,6 +607,109 @@ function Test-AppJunkBracketsInAPatternAreLiteral {
     } finally { Remove-TestDir $lad }
 }
 
+# --- -Dism: component store cleanup --------------------------------------------
+# Runs Invoke-WinCleanScenario with the fake dism.exe first on PATH, scripted
+# by $Lines; .Calls is the argv of every dism.exe run, one per line. $Temp
+# holds two files, so .TempCleared tells whether the TEMP step ran.
+function Invoke-DismScenario {
+    param([string[]]$Lines = @(), [switch]$NoDism, [switch]$DryRun, [switch]$RebootPending, [double[]]$FreeSpace = @())
+    $t = New-CleanSandbox -Files 2 -Prefix 'd'
+    $lad = New-TestDir 'winclean-lad'
+    try {
+        $r = Invoke-WithFakeExe -Dir $script:DismFake -Name 'dism.exe' -Lines $Lines -Script {
+            Invoke-WinCleanScenario -TempDir $t -LocalAppData $lad -Dism:(-not $NoDism) -DryRun:$DryRun `
+                -RebootPending:$RebootPending -FreeSpace $FreeSpace
+        }
+        $r | Add-Member -NotePropertyName Calls -NotePropertyValue (Get-FakeExeCalls $script:DismFake)
+        $r | Add-Member -NotePropertyName TempCleared -NotePropertyValue ((Get-ChildItem -LiteralPath $t -Force).Count -eq 0)
+        $r
+    } finally { Remove-TestDir $t; Remove-TestDir $lad }
+}
+
+function Test-DismRebootPendingRefusesAndNeverCallsDism {
+    $r = Invoke-DismScenario -Lines (Get-DismAnalysisLines 'Yes') -RebootPending
+    Assert-Match $r.Error 'reboot pending' 'a pending reboot fails the command'
+    Assert-Contains $r.Error 'reboot first' 'the reason says to reboot first'
+    Assert-Eq '' $r.Calls 'dism.exe was never started'
+    Assert-True $r.TempCleared 'TEMP was still cleared before the refusal'
+    Assert-Eq 1 $r.Recycled 'the recycle bin was still emptied before the refusal'
+}
+
+function Test-DismNotRecommendedRunsTheAnalysisOnly {
+    $r = Invoke-DismScenario -Lines (Get-DismAnalysisLines 'No')
+    Assert-Null $r.Error 'a store that needs no cleanup is not a failure'
+    Assert-Contains $r.Calls '/AnalyzeComponentStore' 'the analysis ran'
+    Assert-NotContains $r.Calls '/StartComponentCleanup' 'the cleanup did not run'
+    Assert-Contains $r.Log 'cleanup recommended: No' 'the verdict is logged'
+    Assert-Contains $r.Log 'actual size 16.59 GB' 'the store size is logged'
+    Assert-Contains $r.Log 'backups and disabled features 8.49 GB' 'the backups figure is logged'
+    Assert-Contains $r.Log 'reclaimable packages 7' 'the reclaimable package count is logged'
+    Assert-Contains $r.Log 'component store cleanup not recommended, skipped' 'the skip is logged'
+}
+
+function Test-DismRecommendedAnalyzesThenCleansWithoutResetBase {
+    # winclean before/after, then the DISM step's own before/after.
+    $r = Invoke-DismScenario -Lines (Get-DismAnalysisLines 'Yes') -FreeSpace @(10, 11, 11, 16.25)
+    Assert-Null $r.Error 'a successful cleanup does not throw'
+    $calls = @($r.Calls -split "`n")
+    Assert-Eq 2 $calls.Count 'dism.exe ran twice'
+    Assert-Eq '/English /Online /Cleanup-Image /AnalyzeComponentStore' $calls[0] 'the analysis ran first, in English'
+    Assert-Eq '/English /Online /Cleanup-Image /StartComponentCleanup' $calls[1] 'then the cleanup, in English'
+    Assert-NotContains $r.Calls 'ResetBase' '/ResetBase is never passed'
+    Assert-Contains $r.Log 'C: free after: 11 GB (gained 1 GB)' 'the quick steps keep their own gain'
+    Assert-Contains $r.Log 'component store cleanup: C: free before 11 GB, after 16.25 GB (gained 5.25 GB)' 'the DISM gain is measured on its own'
+}
+
+function Test-DismUnparseableAnalysisSkipsTheCleanupWithAWarn {
+    $r = Invoke-DismScenario -Lines @('out:Komponentenspeicherbereinigung empfohlen : Ja', 'out:Der Vorgang wurde erfolgreich beendet.')
+    Assert-Null $r.Error 'an unknown verdict does not fail the command'
+    Assert-NotContains $r.Calls '/StartComponentCleanup' 'the cleanup did not run'
+    Assert-Contains $r.Log '[warn] component store cleanup recommendation unknown' 'the unknown verdict is a warn line'
+}
+
+# The fake is a real native process: under 'Stop', an unguarded `2>&1` on it
+# throws NativeCommandError at the first stderr line, before the exit code is read.
+function Test-DismAnalysisFailureFailsTheCommandWithItsExitCode {
+    Assert-Eq 'Stop' $ErrorActionPreference 'this case runs under Stop'
+    $r = Invoke-DismScenario -Lines @('out:Deployment Image Servicing and Management tool', 'err:Error: 1726', 'err:The remote procedure call failed.', 'exit:1726')
+    Assert-Match $r.Error 'exited 1726' 'the failure names the exit code'
+    Assert-NotContains $r.Error 'NativeCommandError' 'stderr did not abort the run before the exit code was read'
+    Assert-NotContains $r.Calls '/StartComponentCleanup' 'no cleanup after a failed analysis'
+    Assert-True $r.TempCleared 'TEMP stayed cleared'
+    Assert-Eq 1 $r.Recycled 'the recycle bin result stands'
+    Assert-Contains $r.Log 'C: free after:' 'the quick steps logged their outcome first'
+}
+
+function Test-DismCleanupFailureFailsTheCommandWithItsExitCode {
+    $lines = @(Get-DismAnalysisLines 'Yes') + @('[/StartComponentCleanup]err:Error: 0x800f0806', '[/StartComponentCleanup]exit:-2146498554')
+    $r = Invoke-DismScenario -Lines $lines
+    Assert-Contains $r.Calls '/StartComponentCleanup' 'the cleanup was attempted'
+    Assert-Match $r.Error 'exited -2146498554' 'the failure names the exit code'
+    Assert-True $r.TempCleared 'TEMP stayed cleared'
+}
+
+function Test-DismDryRunRunsTheAnalysisOnly {
+    $r = Invoke-DismScenario -Lines (Get-DismAnalysisLines 'Yes') -DryRun
+    Assert-Null $r.Error 'a dry run does not throw'
+    Assert-Contains $r.Calls '/AnalyzeComponentStore' 'the read-only analysis ran'
+    Assert-NotContains $r.Calls '/StartComponentCleanup' 'the cleanup did not run'
+    Assert-Contains $r.Log 'DRY would run dism /StartComponentCleanup' 'the dry run says what it would do'
+}
+
+function Test-DismDryRunWithRebootPendingSaysTheRunWouldBeRefused {
+    $r = Invoke-DismScenario -Lines (Get-DismAnalysisLines 'Yes') -DryRun -RebootPending
+    Assert-Null $r.Error 'a dry run does not throw'
+    Assert-Eq '' $r.Calls 'dism.exe was never started'
+    Assert-Contains $r.Log 'DRY a real run would be refused: Windows has a reboot pending' 'the dry run says the real run would be refused'
+}
+
+function Test-PlainWinCleanNeverRunsDism {
+    $r = Invoke-DismScenario -Lines (Get-DismAnalysisLines 'Yes') -NoDism
+    Assert-Null $r.Error 'plain winclean does not throw'
+    Assert-Eq '' $r.Calls 'dism.exe was never started'
+    Assert-NotContains $r.Log 'component store' 'no DISM line in the log'
+}
+
 Test-DestructiveCmdletsAreShadowed
 Test-DryRunDeletesNothing
 Test-JunctionInTempIsRemovedAsALinkNotFollowed
@@ -570,5 +732,17 @@ Test-AppJunkUnderABracketedLocalAppDataIsMatchedLiterally
 Test-AppJunkExtraPatternIsListedAndDeletedLikeTheBuiltIns
 Test-AppJunkExtraPatternKeepsTheRefusals
 Test-AppJunkBracketsInAPatternAreLiteral
+if ($script:DismFake) {
+    Test-DismRebootPendingRefusesAndNeverCallsDism
+    Test-DismNotRecommendedRunsTheAnalysisOnly
+    Test-DismRecommendedAnalyzesThenCleansWithoutResetBase
+    Test-DismUnparseableAnalysisSkipsTheCleanupWithAWarn
+    Test-DismAnalysisFailureFailsTheCommandWithItsExitCode
+    Test-DismCleanupFailureFailsTheCommandWithItsExitCode
+    Test-DismDryRunRunsTheAnalysisOnly
+    Test-DismDryRunWithRebootPendingSaysTheRunWouldBeRefused
+    Test-PlainWinCleanNeverRunsDism
+    Remove-TestDir $script:DismFake
+}
 
 Write-AssertSummary

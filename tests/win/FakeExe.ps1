@@ -1,4 +1,5 @@
-# A REAL native stand-in for wsl.exe. Dot-sourced by
+# A REAL native stand-in for wsl.exe (or, with -Name, any other exe such as
+# dism.exe). Dot-sourced by
 # test files; not a Test-*.ps1, so Run.ps1 does not pick it up on its own.
 #
 # Why this exists: a shadowed `function wsl.exe` is not a native process, so
@@ -13,6 +14,10 @@
 #                      out:<text>   -> one stdout line
 #                      err:<text>   -> one stderr line
 #                      exit:<n>     -> the process exit code (default 0)
+#                    Any of these may carry a [<text>] prefix, which keeps the
+#                    line only for a run whose argv contains <text>
+#                    (case-insensitive), so one script can answer two calls
+#                    differently: [/StartComponentCleanup]exit:5.
 #   FAKE_EXE_MARKER  path of a file the exe appends its argv to, one line per
 #                    run. A test asserts on it to prove the fake ran, not the
 #                    real binary further down PATH.
@@ -36,7 +41,14 @@ public static class FakeExe {
         int code = 0;
         string script = Environment.GetEnvironmentVariable("FAKE_EXE_SCRIPT");
         if (String.IsNullOrEmpty(script) || !File.Exists(script)) { return code; }
-        foreach (string line in File.ReadAllLines(script)) {
+        string argv = String.Join(" ", args);
+        foreach (string raw in File.ReadAllLines(script)) {
+            string line = raw;
+            if (line.StartsWith("[")) {
+                int close = line.IndexOf(']');
+                if (close < 0 || argv.IndexOf(line.Substring(1, close - 1), StringComparison.OrdinalIgnoreCase) < 0) { continue; }
+                line = line.Substring(close + 1);
+            }
             if (line.StartsWith("out:")) { Console.Out.WriteLine(line.Substring(4)); Console.Out.Flush(); }
             else if (line.StartsWith("err:")) { Console.Error.WriteLine(line.Substring(4)); Console.Error.Flush(); }
             else if (line.StartsWith("exit:")) { code = Int32.Parse(line.Substring(5)); }
@@ -46,15 +58,17 @@ public static class FakeExe {
 }
 '@
 
-# Compiles the fake into a fresh temp dir as wsl.exe, runs it once, and
+# Compiles the fake into a fresh temp dir as $Name (wsl.exe unless the caller
+# picks another exe name), runs it once, and
 # returns the dir. Throws if the in-box compiler is unavailable, or if the
 # compiled exe is not allowed to start (Smart App Control / WDAC blocks a
 # fresh unsigned exe: "An Application Control policy has blocked this file"),
 # after removing the dir; callers turn that into a skip, not a failure.
 # Without the probe a blocked fake read as every native test failing.
 function New-FakeNativeExe {
+    param([string]$Name = 'wsl.exe')
     $dir = New-TestDir 'fake-exe'
-    $exe = Join-Path $dir 'wsl.exe'
+    $exe = Join-Path $dir $Name
     $prevScript = $env:FAKE_EXE_SCRIPT
     $prevMarker = $env:FAKE_EXE_MARKER
     try {
@@ -79,15 +93,16 @@ function Get-FakeExeMarkerPath {
 }
 
 # Runs $Script with $Dir first on PATH and the fake scripted by $Lines.
-# Throws a TEST GUARD before running $Script if wsl.exe does not resolve into
-# $Dir. PATH and both env vars are restored in finally, so a throwing
+# Throws a TEST GUARD before running $Script if $Name (wsl.exe by default)
+# does not resolve into $Dir. PATH and both env vars are restored in finally, so a throwing
 # assertion cannot leak the fake into the next test. Returns whatever $Script
 # returns.
 function Invoke-WithFakeExe {
     param(
         [Parameter(Mandatory)][string]$Dir,
         [string[]]$Lines = @(),
-        [Parameter(Mandatory)][scriptblock]$Script
+        [Parameter(Mandatory)][scriptblock]$Script,
+        [string]$Name = 'wsl.exe'
     )
     $prevPath = $env:PATH
     $prevScript = $env:FAKE_EXE_SCRIPT
@@ -100,9 +115,9 @@ function Invoke-WithFakeExe {
         $env:FAKE_EXE_SCRIPT = $scriptFile
         $env:FAKE_EXE_MARKER = $markerFile
         $env:PATH = "$Dir;$prevPath"
-        $source = (Get-Command wsl.exe).Source
+        $source = (Get-Command $Name).Source
         if (-not "$source".StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "TEST GUARD: wsl.exe resolved to '$source', not the fake in $Dir; refusing to run"
+            throw "TEST GUARD: $Name resolved to '$source', not the fake in $Dir; refusing to run"
         }
         & $Script
     } finally {
