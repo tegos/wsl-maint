@@ -17,3 +17,8 @@ The five canonical roles, each label string equal to its name. See
 Single-context. `GLOSSARY.md` at the repo root is the glossary of domain terms; there is
 no `docs/adr/` yet. `README.md` and `docs/how-it-works.md` describe behaviour, and
 `docs/agents/domain.md` describes how to read them.
+
+### Coding standards
+
+`CODING_STANDARDS.md`: rules every review checks a diff against, together with the
+Pitfalls in `docs/how-it-works.md`. Read it before writing Windows-side or test code.

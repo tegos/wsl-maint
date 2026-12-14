@@ -468,7 +468,9 @@ Each of these was a real bug once.
 
 `bash tests/run.sh` runs `tests/test_*.sh` and, when `powershell.exe` is available,
 `tests/win/Run.ps1`. Under CI (`CI` set) a Windows half that did not run is a failure
-unless `WSL_MAINT_SKIP_WIN=1` is set. One limit: PowerShell tests
+unless `WSL_MAINT_SKIP_WIN=1` is set. `tests/test_lint.sh` runs `shellcheck -S error` (skipped
+when it is not installed, a failure under CI) and checks the rules in `CODING_STANDARDS.md`
+that a grep can. One limit: PowerShell tests
 replace `wsl.exe`, `Optimize-VHD`, `Read-Host` and similar with functions, which proves
 the logic (branches, order, what was deleted and what survived) but not native stream
 behaviour (stdout/stderr order, UTF-16LE). That is still checked by hand with `-DryRun`
