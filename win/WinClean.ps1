@@ -12,8 +12,9 @@
 # Targets: the user TEMP dir and %LOCALAPPDATA%\Temp (the same directory
 # unless TEMP was redirected; both are named in README and the usage text),
 # files matching $script:AppJunkPatterns or the owner's winclean_extra
-# (validated by Get-MaintConfig) untouched for winclean_age days, old files in
-# the NVIDIA App driver cache under the same age gate, plus the recycle bin.
+# (validated by Get-MaintConfig) untouched for winclean_age days, the files of
+# NVIDIA App driver packages whose newest file is past the same age gate,
+# plus the recycle bin.
 # SoftwareDistribution\Download is deliberately not included: Disk Cleanup
 # already does it.
 #
@@ -171,7 +172,10 @@ function Remove-AgedPlainFile {
         # the content's, and it is never a delete candidate anyway.
         $isLink = Test-ReparsePoint $item
         if ($item.PSIsContainer -and -not $isLink) { continue }
-        if (-not $item.PSIsContainer -and $item.LastWriteTime -ge $cutoff) { continue }
+        # A walk may judge age for a whole group (the NVIDIA cache's packages):
+        # then the entry carries AgeTime and the file's own times are ignored.
+        $ageTime = if ($m.PSObject.Properties['AgeTime']) { $m.AgeTime } else { $item.LastWriteTime }
+        if (-not $item.PSIsContainer -and $ageTime -ge $cutoff) { continue }
         if ($isLink) {
             Write-MaintLog -Level warn -Message "skipped $($item.FullName): a junction or symlink"
             continue
@@ -232,14 +236,53 @@ function Invoke-AppJunkClean {
 # only; the folders NVIDIA App created are left in place.
 $script:NvidiaCacheRel = 'NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts'
 
+function Get-NvidiaPackageKey {
+    # The package a cache entry belongs to, as its path relative to the cache
+    # root, or $null for a loose file judged by its own age. Files unpacked
+    # from a fresh driver package keep their old build timestamps (seen live:
+    # installer 10.12, Display.Driver files dated 28-29.11), so age is judged
+    # per package folder, never per file.
+    # The rule: every top folder of the cache (grd, crd) holds packages, and
+    # so does a folder inside it whose name has no digit (crd\post-processing).
+    # A package is one folder directly inside a holder (grd\581.57,
+    # crd\<hash>, crd\post-processing\<hash>): driver versions and hashes
+    # always carry a digit. Misjudging errs safe: a holder with a digit in its
+    # name is taken for one big package, judged by its newest file, so it
+    # keeps more, never less.
+    param([Parameter(Mandatory)][string[]]$Segments)
+    if ($Segments.Count -lt 3) { return $null }
+    if ($Segments[1] -match '\d') { return ($Segments[0..1] -join '\') }
+    if ($Segments.Count -lt 4) { return $null }
+    $Segments[0..2] -join '\'
+}
+
 function Invoke-NvidiaCacheClean {
     # A box without NVIDIA App has no such folder: no line, no warning.
+    # Each entry gets AgeTime, the newest CreationTime or LastWriteTime of any
+    # file in its package (Get-NvidiaPackageKey) or, for a loose file, its
+    # own; Remove-AgedPlainFile gates on that, so a package goes whole or not
+    # at all. Files behind a link count toward their package's age too, which
+    # can only keep more.
     param([Parameter(Mandatory)][int]$AgeDays, [switch]$DryRun)
     if (-not $env:ProgramData) { return }
     $base = Join-Path $env:ProgramData $script:NvidiaCacheRel
     if (-not (Test-Path -LiteralPath $base -PathType Container)) { return }
     $base = [IO.Path]::GetFullPath($base).TrimEnd('\')
-    $found = @(Get-TreeFileMatch -Base $base)
+    $newest = @{}
+    $found = @(Get-TreeFileMatch -Base $base | ForEach-Object {
+        $item = $_.Item
+        $own = $item.LastWriteTime
+        if ($item.CreationTime -gt $own) { $own = $item.CreationTime }
+        $key = Get-NvidiaPackageKey -Segments ($item.FullName.Substring($base.Length + 1) -split '\\')
+        if ($key -and -not $item.PSIsContainer) {
+            if (-not $newest.ContainsKey($key) -or $own -gt $newest[$key]) { $newest[$key] = $own }
+        }
+        $_ | Add-Member -NotePropertyName AgeTime -NotePropertyValue $own -PassThru |
+            Add-Member -NotePropertyName PackageKey -NotePropertyValue $key -PassThru
+    })
+    foreach ($m in $found) {
+        if ($m.PackageKey -and $newest.ContainsKey($m.PackageKey)) { $m.AgeTime = $newest[$m.PackageKey] }
+    }
     Remove-AgedPlainFile -Found $found -Scope 'the NVIDIA driver cache' -Label 'NVIDIA driver cache' -AgeDays $AgeDays -DryRun:$DryRun
 }
 

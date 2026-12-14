@@ -119,13 +119,16 @@ function New-CleanSandbox {
     $d
 }
 
-# A file of $Bytes under $Root\$Rel, last written $AgeDays days ago.
+# A file of $Bytes under $Root\$Rel, last written $AgeDays days ago and
+# created $CreatedDaysAgo days ago (default: the same day it was last written).
 function New-JunkFile {
-    param([string]$Root, [string]$Rel, [long]$Bytes = 1MB, [int]$AgeDays = 30)
+    param([string]$Root, [string]$Rel, [long]$Bytes = 1MB, [int]$AgeDays = 30, [int]$CreatedDaysAgo = -1)
+    if ($CreatedDaysAgo -lt 0) { $CreatedDaysAgo = $AgeDays }
     $p = Join-Path $Root $Rel
     [IO.Directory]::CreateDirectory((Split-Path -Parent $p)) | Out-Null
     $fs = [IO.File]::Create($p)
     try { $fs.SetLength($Bytes) } finally { $fs.Dispose() }
+    [IO.File]::SetCreationTime($p, (Get-Date).AddDays(-$CreatedDaysAgo))
     [IO.File]::SetLastWriteTime($p, (Get-Date).AddDays(-$AgeDays))
     $p
 }
@@ -704,6 +707,45 @@ function Test-NvidiaCacheFileBehindAJunctionIsSkippedWithAWarn {
     } finally { Remove-TestDir $n.Root; Remove-TestDir $outside }
 }
 
+# Files unpacked from a fresh driver package keep their old build
+# timestamps (seen live: installer 10.12, Display.Driver files dated
+# 28-29.11). Age is the package folder's newest file, by CreationTime or
+# LastWriteTime, so a package in use loses nothing; an old package goes whole.
+# Packages sit under each top folder (grd\<version>, crd\<hash>) and under a
+# grouping folder whose name has no digit (crd\post-processing\<hash>). Loose
+# files keep their own age.
+function Test-NvidiaCacheAgeIsJudgedPerPackageFolder {
+    $pd = New-TestDir 'winclean-pd'
+    $cache = Join-Path $pd $script:NvidiaRel
+    try {
+        $freshExe = New-JunkFile $cache 'grd\590.10\590.10-desktop.exe' -AgeDays 1
+        $freshOld = New-JunkFile $cache 'grd\590.10\unpacked\Display.Driver\nvlddmkm.sys' -AgeDays 30
+        $unpackedOnly = New-JunkFile $cache 'crd\a1b2c3\Display.Driver\nvapi.dll' -AgeDays 30 -CreatedDaysAgo 2
+        $unpackedSibling = New-JunkFile $cache 'crd\a1b2c3\setup.cfg' -AgeDays 30
+        $ppFresh = New-JunkFile $cache 'crd\post-processing\d4e5f6\new.bin' -AgeDays 1
+        $ppFreshOld = New-JunkFile $cache 'crd\post-processing\d4e5f6\deep\old.bin' -AgeDays 30
+        $ppOld = New-JunkFile $cache 'crd\post-processing\0a0b0c\old.bin' -AgeDays 30
+        $oldPkg = New-JunkFile $cache 'grd\581.57\unpacked\x.dll' -AgeDays 30
+        $looseOld = New-JunkFile $cache 'manifest-old.json' -AgeDays 30
+        $looseFresh = New-JunkFile $cache 'manifest-new.json' -AgeDays 30 -CreatedDaysAgo 1
+
+        $r = Invoke-WinCleanScenario -TempDir (Join-Path $pd 'no-such-dir') -LocalAppData (Join-Path $pd 'no-lad') -ProgramData $pd
+
+        Assert-Null $r.Error 'a real run does not throw'
+        Assert-FileExists $freshOld 'an old-dated file in a package with a fresh installer is kept'
+        Assert-FileExists $freshExe 'the fresh installer is kept'
+        Assert-FileExists $unpackedOnly 'a file created recently but dated old is fresh'
+        Assert-FileExists $unpackedSibling 'its package siblings are kept with it'
+        Assert-FileExists $ppFresh 'a fresh post-processing package is kept'
+        Assert-FileExists $ppFreshOld 'an old file in a fresh post-processing package is kept'
+        Assert-FileMissing $ppOld 'an old post-processing package is deleted'
+        Assert-FileMissing $oldPkg 'an old package is deleted'
+        Assert-FileMissing $looseOld 'an old loose file in the cache root is deleted'
+        Assert-FileExists $looseFresh 'a loose file created recently is kept'
+        Assert-Contains $r.Log 'NVIDIA driver cache: freed 3.0 MB (3 of 3 files)' 'only the three aged files are counted'
+    } finally { Remove-TestDir $pd }
+}
+
 # The public repo runs on boxes without NVIDIA App: no folder, no line.
 function Test-NvidiaCacheMissingFolderIsSilent {
     $pd = New-TestDir 'winclean-pd'
@@ -847,6 +889,7 @@ Test-NvidiaCacheDryRunListsOldFilesAndTotalDeletesNothing
 Test-NvidiaCacheLockedFileIsAWarnAndNotCountedAsFreed
 Test-NvidiaCacheFileBehindAJunctionIsSkippedWithAWarn
 Test-NvidiaCacheMissingFolderIsSilent
+Test-NvidiaCacheAgeIsJudgedPerPackageFolder
 if ($script:DismFake) {
     Test-DismRebootPendingRefusesAndNeverCallsDism
     Test-DismNotRecommendedRunsTheAnalysisOnly
