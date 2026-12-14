@@ -45,7 +45,9 @@ fi
 # PATH. The real one is either %ProgramFiles%\WSL\wsl.exe or the System32
 # launcher that hands off to it (win/Defender.ps1), and Windows builds PATH
 # machine-first, so System32 wins unless a machine PATH entry is user-writable.
-# Pinning it is still open; until then a bare wsl.exe is accepted.
+# Decided 2026-12-14: it stays bare. Hijacking it needs a user-writable machine
+# PATH entry, which is already an admin-level compromise, while pinning it
+# would mean picking between two real paths and repointing every native test.
 tools='dism|powercfg|reg|cmd|schtasks|vssadmin|icacls|takeown|cleanmgr|diskpart|msiexec|netsh|bcdedit|wevtutil|robocopy|fsutil|cipher|powershell|pwsh|wsl'
 name="([A-Za-z0-9_-]+\\.exe|($tools))"
 end="([^A-Za-z0-9_.:\\\\-]|\$)"
