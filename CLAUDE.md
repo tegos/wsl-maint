@@ -20,5 +20,5 @@ no `docs/adr/` yet. `README.md` and `docs/how-it-works.md` describe behaviour, a
 
 ### Coding standards
 
-`CODING_STANDARDS.md`: rules every review checks a diff against, together with the
+`REVIEW.md`: rules every review checks a diff against, together with the
 Pitfalls in `docs/how-it-works.md`. Read it before writing Windows-side or test code.

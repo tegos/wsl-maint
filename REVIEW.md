@@ -4,8 +4,11 @@ Read at review time. Every rule here was a real bug once, usually one that a gre
 suite did not catch. `docs/how-it-works.md` "Pitfalls" 1-9 are rules too: review a
 diff against both lists.
 
-Enforced by `tests/test_lint.sh`, so skip them in review: `shellcheck -S error`, and
-no bare `& name.exe` call in `maint.ps1` or `win/*.ps1`.
+Enforced by `tests/test_lint.sh`, so skip them in review: `shellcheck -S error`, and no
+bare native call in `maint.ps1` or `win/*.ps1` in the forms the test lists (`& x.exe`,
+a statement starting with `x.exe` or a known inbox tool, `Start-Process x.exe`). A call
+built another way (a name in a variable, splatting, `Invoke-Expression`) is still
+reviewed by hand.
 
 ## Outcomes
 
@@ -28,7 +31,7 @@ no bare `& name.exe` call in `maint.ps1` or `win/*.ps1`.
 - **Full path for every native exe.** `maint.ps1` runs elevated, so a bare name runs
   whatever PATH resolves first, as admin. Resolve it from `%SystemRoot%\System32` or the
   install dir into a `$script:` variable that tests can repoint. `wsl.exe` is the one
-  allowlisted exception (see `tests/test_lint.sh`).
+  allowlisted exception, with the reason in `tests/test_lint.sh`.
 - **Scoped `Continue` around a native call** that writes to stderr, `$LASTEXITCODE`
   captured inside the `try`, preference restored in `finally` (Pitfall 3).
 - **PowerShell 5.1 syntax only:** no `? :`, `??`, `Get-Error` or `ForEach-Object
