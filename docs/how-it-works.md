@@ -381,6 +381,38 @@ sharing violation. No data is damaged; close Docker Desktop and retry.
   app holds open stays and is a warn line; the run goes on. The freed total counts
   only files `Test-Path` no longer sees after the delete, never the pre-run sum.
   `-DryRun` lists each match with its size, then a `would free:` total.
+  After app junk, the NVIDIA App driver download cache
+  (`%ProgramData%\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts`, the
+  root taken from `%ProgramData%`) goes through the same deletion code, so the same
+  files-only, junction and read-back rules apply. The age gate is per driver package,
+  not per file: files unpacked from a fresh installer keep their old build timestamps
+  (seen live: installer 10.12, `Display.Driver` files dated 28-29.11), so a per-file gate
+  deleted parts of a package still in use. Each top folder of the cache (`grd`, `crd`)
+  holds packages, and so does a folder inside it whose name has no digit
+  (`crd\post-processing`); a package is a folder directly inside a holder, and its age
+  is the newest CreationTime or LastWriteTime of any file under it. Loose files outside
+  a package keep their own age. A misjudged holder only makes a bigger package, which
+  keeps more. It is a built-in target, not a
+  pattern: it lies outside `%LOCALAPPDATA%` and its depth varies by driver package, so
+  it is walked recursively. A link met behind another link is not entered, so a
+  junction looping back into the cache cannot make the walk run forever. Emptied
+  folders stay. Its totals are their own lines (`NVIDIA driver cache: freed ...`), and
+  a box without the folder gets no line at all.
+  With `-Dism` (maint.ps1 asserts admin first; refused on any other command) the
+  component store cleanup runs last, after the C: after line, so a refusal or a DISM
+  failure cannot hide the quick steps' results. `Test-RebootPending` reads the CBS
+  `RebootPending` key; when it exists the step throws before `dism.exe` starts (dry
+  run: a warn line says the real run would be refused), because a cleanup started then
+  sat at 0% CPU for 35 minutes on 2026-12-13. Both DISM calls are fixed argument arrays
+  with `/English`, so the output parses on a localized Windows and no path can add
+  `/ResetBase`. The `Component Store Cleanup Recommended` line decides: `Yes` runs
+  `/StartComponentCleanup`, `No` skips it, anything else is unknown, a warn line and no
+  cleanup. `dism.exe` runs by its full path, `%SystemRoot%\System32\dism.exe`, never
+  looked up on PATH, and a missing file is an error naming the path. It runs under a
+  scoped `Continue` like `wsl.exe` (pitfall 3); exit 3010 (reboot needed to finish) is
+  success with a warn line, and any other non-zero exit from either call throws with
+  its code. The gain is C: free space
+  measured around the cleanup, on its own log line.
 - `defender`: adds Defender exclusions for the vhdx files and WSL/Docker processes
   (`wslservice.exe`, `com.docker.backend.exe` and others), which speeds up I/O
   noticeably. Processes are excluded by full image path, resolved at run time from
