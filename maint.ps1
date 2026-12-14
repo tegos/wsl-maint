@@ -61,7 +61,8 @@ commands:
               (-NoClean on backup/full: skip the clean, e.g. for a first backup)
   compact     shutdown + Optimize-VHD only
   winclean    Windows TEMP, %LOCALAPPDATA%\Temp, recycle bin, and app junk in
-              %LOCALAPPDATA% older than winclean_age days (crash dumps, updater installers)
+              %LOCALAPPDATA% older than winclean_age days (crash dumps, updater installers),
+              old files in the NVIDIA App driver cache under %ProgramData%
   defender    Defender exclusions for WSL/Docker paths (-Verify to check only)
   audit       proxy to the WSL-side audit
   clean       proxy to the WSL-side clean
