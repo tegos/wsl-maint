@@ -93,7 +93,7 @@ comments, parsed, never executed. An unknown key stops every command with `file:
 | `distro` | `Ubuntu` | the distro to back up, compact and run commands in |
 | `backup_root` | none | Windows directory for archives (`X:\...`); needed by `backup`, `full`, `maint verify` |
 | `keep` | `3` | archives retained (1 to 1000) |
-| `winclean_age` | `14` | days a file of app junk or the NVIDIA driver cache must be untouched before `winclean` deletes it (1 to 3650) |
+| `winclean_age` | `14` | days a file of app junk, or every file of an NVIDIA driver cache package, must be untouched before `winclean` deletes it (1 to 3650) |
 | `winclean_extra` | empty | extra app-junk patterns for `winclean`, `\|`-separated, relative to `%LOCALAPPDATA%` |
 | `docker_guard_extra` | empty | extra volume name patterns never pruned, `\|`-separated regex |
 | `docker_named_volumes` | `no` | `yes` = `maint docker` prunes named dangling volumes too, like `--named-volumes` |
@@ -164,10 +164,13 @@ Only when you run the verb that does it:
   again when needed), `CrashDumps\*.dmp`, `*\*\CrashDumps\*.dmp` and your
   `winclean_extra` patterns. A file behind a junction or symlink is skipped with a
   warning.
-- Old files in the NVIDIA App driver download cache,
+- Old driver packages in the NVIDIA App driver download cache,
   `%ProgramData%\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts`, walked
-  recursively with the same age gate and rules as app junk (`maint.bat winclean`). Its
-  folders are left in place; no folder, no message.
+  recursively with the same rules as app junk (`maint.bat winclean`). Age is judged per
+  package folder (such as `grd\<version>` or `crd\<hash>`), by the newest creation or
+  write time of any file in it, because files unpacked from a fresh driver keep their old
+  build dates: a package goes whole or not at all. Its folders are left in place; no
+  folder, no message.
 - Superseded Windows components in the component store (WinSxS), only with
   `maint.bat winclean -Dism` (needs admin). It runs `dism /English /Online
   /Cleanup-Image /AnalyzeComponentStore` first and `/StartComponentCleanup` only when
@@ -175,7 +178,8 @@ Only when you run the verb that does it:
   warning. It is refused while Windows has a reboot pending (DISM can sit idle for half
   an hour then): reboot first. It never passes `/ResetBase`, so installed updates stay
   uninstallable. The log shows the analysis figures and the C: free space before and
-  after the DISM step. `-Dism -DryRun` runs only the read-only analysis. Plain
+  after the DISM step; DISM exit code 3010 (reboot needed to finish) is success with a
+  warning. `-Dism -DryRun` runs only the read-only analysis. Plain
   `winclean` and `full` never run DISM.
 - This tool's own archives beyond the newest `keep`.
 
