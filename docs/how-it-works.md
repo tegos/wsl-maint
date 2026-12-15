@@ -348,7 +348,13 @@ Before the clean step, `backup` runs `maint clean --dry-run` and parses `would f
    `wsl -l --running -q`, or when that list cannot be read: the disk would be mounted twice.
    A refusal, a failed attach, trim or detach, or a WSL too old for `--mount --vhd` (update
    it with `wsl --update`) is a warning; compact still compacts both disks and then exits
-   non-zero naming the trim. A detach that failed is released by the shutdown in step 3.
+   non-zero naming the trim. Whether `wsl --shutdown` drops a `wsl --mount` attach, or WSL
+   restores it on the next VM start, is unverified, so compact relies on neither: a
+   detach that failed is retried once after step 3. If the retry works, WSL is shut down
+   and waited for again (the retry started the VM) and both disks are compacted. If it
+   fails too, Docker's disk is not compacted, a warning says to run
+   `wsl --unmount <docker_data.vhdx>` before starting Docker Desktop, and compact exits
+   non-zero.
    Attaching replays the ext4 journal if Docker died uncleanly, as Docker itself would on
    its next start. `-DryRun` prints the attach, trim and detach and does none of them.
 3. `wsl --shutdown`, then **poll `wsl -l --running -q`** until empty (60 s timeout). The

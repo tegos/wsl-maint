@@ -74,9 +74,11 @@ function Wait-WslStopped {
 $script:DockerTrimName = 'wsl-maint-docker'
 
 function Invoke-DockerTrim {
-    # Returns $null when the disk was trimmed, else a one-line reason, already
-    # logged as a warning. Never throws for a wsl.exe failure: the caller goes
-    # on to compact both disks and fails the run at the end.
+    # Returns { Failure; DetachFailed }. Failure is $null when the disk was
+    # trimmed, else a one-line reason, already logged as a warning.
+    # DetachFailed: the disk may still be attached; the caller retries the
+    # detach after the shutdown. Never throws for a wsl.exe failure: the
+    # caller goes on to compact and fails the run at the end.
     param(
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)][string]$Distro
@@ -100,7 +102,7 @@ function Invoke-DockerTrim {
     }
     if ($refusal) {
         Write-MaintLog -Level warn -Message ("Docker trim skipped: " + $refusal)
-        return $refusal
+        return [pscustomobject]@{ Failure = $refusal; DetachFailed = $false }
     }
 
     # Whole disk, no --partition: Docker's disk is a bare ext4 without a
@@ -115,13 +117,14 @@ function Invoke-DockerTrim {
         # the plain failure below, which is skipped and reported the same way.
         if ($text -match 'Invalid command line argument:\s*--(mount|vhd)') {
             Write-MaintLog -Level warn -Message ("Docker trim skipped: this WSL has no wsl --mount --vhd; run wsl --update (" + $text + ")")
-            return 'this WSL has no wsl --mount --vhd (run wsl --update)'
+            return [pscustomobject]@{ Failure = 'this WSL has no wsl --mount --vhd (run wsl --update)'; DetachFailed = $false }
         }
         $reason = "wsl --mount exited $code" + $(if ($text) { ": $text" } else { '' })
         Write-MaintLog -Level warn -Message ("Docker trim failed: " + $reason)
-        return $reason
+        return [pscustomobject]@{ Failure = $reason; DetachFailed = $false }
     }
     $reason = $null
+    $detachFailed = $false
     try {
         $out = @(Invoke-WslNoThrow @('-d', $Distro, '-u', 'root', '--', 'fstrim', '-v', "/mnt/wsl/$script:DockerTrimName") 2>&1)
         $code = $LASTEXITCODE
@@ -138,19 +141,28 @@ function Invoke-DockerTrim {
     } catch {
         $reason = "fstrim did not run: $_"
     } finally {
-        # Detach whatever the trim did. A failed detach is left to the
-        # shutdown that follows, which releases every attached disk before
-        # Optimize-VHD; it is still a failure of this run.
-        $out = @(Invoke-WslNoThrow @('--unmount', $Path) 2>&1)
-        $code = $LASTEXITCODE
-        if ($code -ne 0) {
-            $text = ConvertTo-WslText $out
-            $detach = "wsl --unmount exited $code" + $(if ($text) { ": $text" } else { '' })
-            $reason = $(if ($reason) { "$reason; $detach" } else { $detach })
+        # Detach whatever the trim did. Whether `wsl --shutdown` drops a
+        # `wsl --mount` attach (or WSL restores it on the next VM start) is
+        # unverified, so a failed detach is retried by the caller after the
+        # shutdown, never left to it.
+        $detach = Invoke-DockerDetach -Path $Path
+        if ($detach) {
+            $detachFailed = $true
+            Write-MaintLog -Level warn -Message ("Docker disk detach failed: " + $detach + "; retrying after the shutdown")
         }
     }
     if ($reason) { Write-MaintLog -Level warn -Message ("Docker trim failed: " + $reason) }
-    $reason
+    [pscustomobject]@{ Failure = $reason; DetachFailed = $detachFailed }
+}
+
+function Invoke-DockerDetach {
+    # `wsl --unmount <vhdx>`. Returns $null on success, else the reason.
+    param([Parameter(Mandatory)][string]$Path)
+    $out = @(Invoke-WslNoThrow @('--unmount', $Path) 2>&1)
+    $code = $LASTEXITCODE
+    if ($code -eq 0) { return $null }
+    $text = ConvertTo-WslText $out
+    "wsl --unmount exited $code" + $(if ($text) { ": $text" } else { '' })
 }
 
 function ConvertTo-WslText {
@@ -159,6 +171,14 @@ function ConvertTo-WslText {
     # the non-blank lines into one log-friendly line.
     param($Lines)
     (@($Lines | ForEach-Object { ("$_" -replace "`0", '').Trim() } | Where-Object { $_ -ne '' }) -join ' ')
+}
+
+function Stop-WslForCompact {
+    Write-MaintLog -Message 'shutting WSL down'
+    Invoke-Wsl @('--shutdown')
+    Write-MaintLog -Message 'waiting for WSL to release its VHDX handles'
+    Wait-WslStopped
+    Write-MaintLog -Message 'WSL fully stopped'
 }
 
 function Invoke-MaintCompact {
@@ -194,22 +214,41 @@ function Invoke-MaintCompact {
 
     # Docker trim: Docker's disk mounts without discard, so its freed blocks
     # stay allocated until something trims them; Optimize-VHD alone returned
-    # 0.03 GB of 13 on 2026-12-15. Attached and detached before the shutdown,
-    # which also releases an attach a failed detach left behind.
+    # 0.03 GB of 13 on 2026-12-15. Attached and detached before the shutdown.
     $trimFailure = $null
+    $trim = $null
     if ($docker) {
-        $trimFailure = Invoke-DockerTrim -Path $docker[0].Path -Distro $distro
+        $trim = Invoke-DockerTrim -Path $docker[0].Path -Distro $distro
+        $trimFailure = $trim.Failure
     }
 
-    Write-MaintLog -Message 'shutting WSL down'
-    Invoke-Wsl @('--shutdown')
-    Write-MaintLog -Message 'waiting for WSL to release its VHDX handles'
-    Wait-WslStopped
-    Write-MaintLog -Message 'WSL fully stopped'
+    Stop-WslForCompact
+
+    # A detach that failed before the shutdown is retried once now. The retry
+    # starts the VM again, so it is shut down again either way. If the retry
+    # fails too, Docker's disk may still be attached (or be re-attached on
+    # the next VM start): it is not compacted, and the user is told to
+    # detach it before Docker Desktop mounts it a second time.
+    $stillAttached = $null
+    if ($trim -and $trim.DetachFailed) {
+        $dp = $docker[0].Path
+        $retry = Invoke-DockerDetach -Path $dp
+        if ($retry) {
+            $stillAttached = $dp
+            Write-MaintLog -Level warn -Message ("docker_data.vhdx may still be attached to WSL. Run: wsl --unmount " + $dp + " before starting Docker Desktop (retry: " + $retry + ")")
+        } else {
+            Write-MaintLog -Message 'Docker disk detached on retry'
+        }
+        Stop-WslForCompact
+    }
 
     $totalFreed = 0
     $failed = @()
     foreach ($t in $targets) {
+        if ($stillAttached -and $t.Name -eq 'Docker') {
+            Write-MaintLog -Level warn -Message 'Docker: not compacted, its disk may still be attached to WSL'
+            continue
+        }
         $before = (Get-Item -LiteralPath $t.Path).Length
         try {
             Optimize-VHD -Path $t.Path -Mode Full -ErrorAction Stop
@@ -235,6 +274,9 @@ function Invoke-MaintCompact {
     $problems = @()
     if ($trimFailure) {
         $problems += ("Docker trim failed: " + $trimFailure + ". The free space inside Docker's disk was not returned.")
+    }
+    if ($stillAttached) {
+        $problems += ("Docker disk may still be attached to WSL and was not compacted: run wsl --unmount " + $stillAttached + " before starting Docker Desktop.")
     }
     if ($failed.Count -gt 0) {
         $problems += ("Optimize-VHD failed for: " + ($failed -join ', ') + ". WSL was already shut down; the listed VHDX(es) were not compacted.")

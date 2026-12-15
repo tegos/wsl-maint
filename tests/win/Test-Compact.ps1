@@ -474,7 +474,13 @@ function Invoke-TrimScenario {
                 $global:LASTEXITCODE = $f.TrimExit; return $f.TrimOut
             }
             if ($a.Count -eq 2 -and $a[0] -eq '--unmount' -and $a[1] -ceq $f.Docker) {
-                $script:Calls += 'unmount'; $global:LASTEXITCODE = $f.UnmountExit; return $f.UnmountOut
+                # UnmountExit may be a list: one exit code per detach attempt.
+                $i = @($script:Calls | Where-Object { $_ -eq 'unmount' }).Count
+                $codes = @($f.UnmountExit)
+                $script:Calls += 'unmount'
+                $global:LASTEXITCODE = $codes[[Math]::Min($i, $codes.Count - 1)]
+                if ($LASTEXITCODE -ne 0) { return $f.UnmountOut }
+                return
             }
             if ($s -eq '--shutdown') {
                 $script:Calls += 'shutdown'; $f.Running = @(); $f.ListExit = 0; $global:LASTEXITCODE = 0; return
@@ -554,13 +560,28 @@ function Test-WslWithoutMountVhdWarnsAndCompactsBoth {
     Assert-Contains "$($r.Err)" 'Docker trim' 'still a failure for the exit code'
 }
 
-# (g) the detach fails after a good trim: the shutdown releases the attach,
-# so both disks are still compacted, but the run reports the failure.
-function Test-FailedDetachStillShutsDownAndFails {
-    $r = Invoke-TrimScenario -Fake @{ UnmountExit = 1; UnmountOut = @('Wsl/Service/DetachDisk/E_FAIL') }
-    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'shutdown and both optimizes after a failed detach'
-    Assert-Contains $r.Log '[warn] Docker trim failed: wsl --unmount exited 1: Wsl/Service/DetachDisk/E_FAIL' 'the failed detach is a warning'
-    Assert-Contains "$($r.Err)" 'Docker trim failed' 'and reaches the exit code'
+# (g) the detach fails after a good trim. Whether `wsl --shutdown` drops a
+# `wsl --mount` attach is not relied on: the detach is retried once after the
+# shutdown. Retry works: shut down again (the retry started the VM), then
+# compact both disks; the run is clean, as everything it promised happened.
+function Test-FailedDetachIsRetriedAfterShutdown {
+    $r = Invoke-TrimScenario -Fake @{ UnmountExit = @(1, 0); UnmountOut = @('Wsl/Service/DetachDisk/E_FAIL') }
+    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,unmount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'retry the detach after the shutdown, shut down again, then optimize both'
+    Assert-Contains $r.Log '[warn] Docker disk detach failed: wsl --unmount exited 1: Wsl/Service/DetachDisk/E_FAIL; retrying after the shutdown' 'the first failure is a warning'
+    Assert-Contains $r.Log '[info] Docker disk detached on retry' 'the retry is logged'
+    Assert-Null $r.Err 'a detach that worked on retry is not a failure'
+}
+
+# Retry fails too: the Docker disk may still be attached, so it is not
+# compacted, the user is told to detach it before starting Docker, and the
+# run fails. The distro disk is still compacted after another shutdown.
+function Test-FailedDetachRetryFailsSkipsDockerCompact {
+    $r = Invoke-TrimScenario -Fake @{ UnmountExit = @(1, 1); UnmountOut = @('Wsl/Service/DetachDisk/E_FAIL') }
+    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,unmount,shutdown,list,optimize ext4.vhdx' $r.Calls 'no Optimize-VHD on a disk that may still be attached'
+    Assert-Contains $r.Log ('[warn] docker_data.vhdx may still be attached to WSL. Run: wsl --unmount ' + $script:F.Docker + ' before starting Docker Desktop') 'a loud warning with the exact command'
+    Assert-Contains $r.Log '[warn] Docker: not compacted' 'the skip is said'
+    Assert-Contains "$($r.Err)" 'Docker disk may still be attached' 'it reaches the exit code'
+    Assert-Contains "$($r.Err)" ('wsl --unmount ' + $script:F.Docker) 'with the command to run'
 }
 
 # A trim call that throws instead of exiting non-zero: the detach is in a
@@ -645,7 +666,8 @@ Test-CompactTrimsDockerDiskBeforeShutdown
 Test-FailedTrimStillDetachesAndCompactsBoth
 Test-FailedAttachSkipsTrimAndCompactsBoth
 Test-WslWithoutMountVhdWarnsAndCompactsBoth
-Test-FailedDetachStillShutsDownAndFails
+Test-FailedDetachIsRetriedAfterShutdown
+Test-FailedDetachRetryFailsSkipsDockerCompact
 Test-ThrowingTrimStillDetachesAndCompactsBoth
 Test-RunningDockerDistroRefusesTheAttach
 Test-RunningDockerDesktopRefusesTheAttach
