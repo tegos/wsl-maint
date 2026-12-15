@@ -338,48 +338,17 @@ function Test-MissingOptimizeVhdThrowsBeforeAnything {
 }
 
 # One VHDX failing must not silently disappear into a clean summary, and must
-# not stop the other VHDX from being compacted.
+# not stop the other VHDX from being compacted. Runs on the trim tests' strict
+# wsl.exe fake (defined below), so a wrong flag on any call fails here too.
 function Test-PartialOptimizeFailureCompactsRestThenThrows {
-    $root = New-TestDir 'compact-partial'
-    try {
-        $a = Join-Path $root 'ext4.vhdx'
-        $b = Join-Path $root 'docker_data.vhdx'
-        Set-Content -LiteralPath $a -Value 'aaaa'
-        Set-Content -LiteralPath $b -Value 'bbbb'
-        $script:Log = @()
-        $script:Optimized = @()
-        $script:WslCalls = @()
+    $r = Invoke-TrimScenario -Fake @{ OptimizeFail = 'docker_data.vhdx' }
 
-        # The Docker trim before the shutdown calls wsl.exe directly (through
-        # Invoke-WslNoThrow), so the tripwire is on the shutdown only.
-        function wsl.exe { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments = $true)]$WslArgs) $script:WslCalls += ('RAW-WSL:' + ($WslArgs -join ' ')); $global:LASTEXITCODE = 0 }
-        function Invoke-Wsl { param($Arguments) $script:WslCalls += ($Arguments -join ' ') }
-        function Get-Process { [CmdletBinding()] param([string[]]$Name) }
-        function Wait-WslStopped { param($TimeoutSeconds, $PollSeconds) $script:WslCalls += 'wait' }
-        function Optimize-VHD {
-            [CmdletBinding()] param($Path, $Mode)
-            $script:Optimized += $Path
-            if ($Path -like '*docker_data.vhdx') { throw 'The process cannot access the file' }
-        }
-        function Write-MaintLog { param($Level = 'info', $Message) $script:Log += "[$Level] $Message" }
-        function Format-Gb { param([long]$Bytes) "$Bytes B" }
-        function Get-WslVhdxPaths {
-            @([pscustomobject]@{ Name = 'Ubuntu'; Path = $a }, [pscustomobject]@{ Name = 'Docker'; Path = $b })
-        }
-        function Get-FreeSpaceGb { param($DriveLetter) 123.45 }
-
-        $err = $null
-        try { Invoke-MaintCompact } catch { $err = $_ }
-        $log = $script:Log -join "`n"
-
-        Assert-NotNull $err 'a failed Optimize-VHD surfaces as a throw'
-        Assert-Contains "$err" 'failed for: Docker' 'the throw names the VHDX that failed'
-        Assert-Eq 2 @($script:Optimized).Count 'the healthy VHDX was still compacted after the failure'
-        Assert-Contains $log '[warn] Docker: Optimize-VHD failed' 'the failure is logged as a warning'
-        Assert-Contains $log 'total reclaimed' 'the summary still runs'
-        Assert-NotContains ($script:WslCalls -join ' ') 'RAW-WSL:--shutdown' 'the shutdown never went to wsl.exe directly'
-        Assert-Contains ($script:WslCalls -join ' ') '--shutdown' 'the shutdown went through the shadowed Invoke-Wsl'
-    } finally { Remove-TestDir $root }
+    Assert-NotNull $r.Err 'a failed Optimize-VHD surfaces as a throw'
+    Assert-Contains "$($r.Err)" 'failed for: Docker' 'the throw names the VHDX that failed'
+    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'the healthy VHDX was still compacted, every wsl call had a known shape'
+    Assert-Contains $r.Log '[warn] Docker: Optimize-VHD failed' 'the failure is logged as a warning'
+    Assert-Contains $r.Log 'total reclaimed' 'the summary still runs'
+    Assert-Contains $r.Log '[info] wsl --shutdown' 'the shutdown went through Invoke-Wsl'
 }
 
 # A profile dir with brackets puts them in LOCALAPPDATA and so in every vhdx
@@ -503,6 +472,7 @@ function Invoke-TrimScenario {
         function Optimize-VHD {
             [CmdletBinding()] param($Path, $Mode)
             $script:Calls += ('optimize ' + (Split-Path -Leaf $Path))
+            if ($script:F.OptimizeFail -and (Split-Path -Leaf $Path) -eq $script:F.OptimizeFail) { throw 'The process cannot access the file' }
             # Docker's disk shrinks from 12 to 3 bytes: the one measured gain.
             if ($Path -like '*docker_data.vhdx') { Set-Content -LiteralPath $Path -Value 'b' }
         }
