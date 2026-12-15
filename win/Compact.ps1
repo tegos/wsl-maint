@@ -2,8 +2,8 @@
 #
 # Every step through the "found <name>: <path> (<size>)" logging is read-only
 # (Get-ChildItem/Test-Path/Get-Item.Length). The -DryRun gate sits immediately
-# before the first side-effecting call (wsl --shutdown); nothing before that
-# gate touches the VM or the VHDX.
+# before the first side-effecting call (the Docker trim's wsl --mount, else
+# wsl --shutdown); nothing before that gate touches the VM or the VHDX.
 
 function Get-WslVhdxPaths {
     # The distro disk comes from Get-DistroVhdxPath (Common.ps1), which throws
@@ -69,6 +69,98 @@ function Wait-WslStopped {
     throw ("Timed out after ${TimeoutSeconds}s waiting for WSL to fully shut down (still running: " + ($running -join ', ') + "). Not compacting.")
 }
 
+# Fixed name, so the trim targets a known path (/mnt/wsl/<name>) and a leftover
+# attach from a crashed run is recognisable in `mount` or `lsblk`.
+$script:DockerTrimName = 'wsl-maint-docker'
+
+function Invoke-DockerTrim {
+    # Returns $null when the disk was trimmed, else a one-line reason, already
+    # logged as a warning. Never throws for a wsl.exe failure: the caller goes
+    # on to compact both disks and fails the run at the end.
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Distro
+    )
+    # Guard: the disk must not be mounted twice. Docker Desktop's process is
+    # what the user quits; the docker-desktop distro is what holds the disk
+    # and can outlive the window for a few seconds. Never stopped for them.
+    $refusal = $null
+    if (@(Get-Process -Name 'Docker Desktop' -ErrorAction SilentlyContinue).Count -gt 0) {
+        $refusal = 'Docker Desktop is running (process); quit Docker Desktop and run compact again'
+    } else {
+        # Read structurally, as Wait-WslStopped does (Pitfall 6).
+        $raw = @(Invoke-WslNoThrow @('-l', '--running', '-q') 2>$null)
+        $code = $LASTEXITCODE
+        $running = @($raw | ForEach-Object { ("$_" -replace "`0", '').Trim() } | Where-Object { $_ -ne '' })
+        if ($code -ne 0) {
+            $refusal = "could not list running distros (wsl -l --running -q exited $code), so docker-desktop may hold the disk"
+        } elseif ($running -contains 'docker-desktop') {
+            $refusal = 'Docker Desktop is running (docker-desktop distro); quit Docker Desktop and run compact again'
+        }
+    }
+    if ($refusal) {
+        Write-MaintLog -Level warn -Message ("Docker trim skipped: " + $refusal)
+        return $refusal
+    }
+
+    # Whole disk, no --partition: Docker's disk is a bare ext4 without a
+    # partition table. Mounting runs ext4 journal recovery if Docker died
+    # uncleanly, as Docker itself would on its next start.
+    $out = @(Invoke-WslNoThrow @('--mount', '--vhd', $Path, '--name', $script:DockerTrimName) 2>&1)
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        $text = ConvertTo-WslText $out
+        # Inbox WSL before the Store package rejects the flag outright. The
+        # match is on the English text; any other language falls through to
+        # the plain failure below, which is skipped and reported the same way.
+        if ($text -match 'Invalid command line argument:\s*--(mount|vhd)') {
+            Write-MaintLog -Level warn -Message ("Docker trim skipped: this WSL has no wsl --mount --vhd; run wsl --update (" + $text + ")")
+            return 'this WSL has no wsl --mount --vhd (run wsl --update)'
+        }
+        $reason = "wsl --mount exited $code" + $(if ($text) { ": $text" } else { '' })
+        Write-MaintLog -Level warn -Message ("Docker trim failed: " + $reason)
+        return $reason
+    }
+    $reason = $null
+    try {
+        $out = @(Invoke-WslNoThrow @('-d', $Distro, '-u', 'root', '--', 'fstrim', '-v', "/mnt/wsl/$script:DockerTrimName") 2>&1)
+        $code = $LASTEXITCODE
+        $text = ConvertTo-WslText $out
+        if ($code -ne 0) {
+            $reason = "fstrim exited $code" + $(if ($text) { ": $text" } else { '' })
+        } else {
+            $figure = $text
+            # "/mnt/wsl/<name>: 12.1 GiB (12991036416 bytes) trimmed". Anchored
+            # on the mount path, as stderr lines can be mixed in by 2>&1.
+            if ($text -match ([regex]::Escape("/mnt/wsl/$($script:DockerTrimName):") + '\s*(.+?)\s*\(\d+ bytes\) trimmed')) { $figure = $Matches[1] }
+            Write-MaintLog -Message ("Docker: trimmed " + $figure + " (fstrim)")
+        }
+    } catch {
+        $reason = "fstrim did not run: $_"
+    } finally {
+        # Detach whatever the trim did. A failed detach is left to the
+        # shutdown that follows, which releases every attached disk before
+        # Optimize-VHD; it is still a failure of this run.
+        $out = @(Invoke-WslNoThrow @('--unmount', $Path) 2>&1)
+        $code = $LASTEXITCODE
+        if ($code -ne 0) {
+            $text = ConvertTo-WslText $out
+            $detach = "wsl --unmount exited $code" + $(if ($text) { ": $text" } else { '' })
+            $reason = $(if ($reason) { "$reason; $detach" } else { $detach })
+        }
+    }
+    if ($reason) { Write-MaintLog -Level warn -Message ("Docker trim failed: " + $reason) }
+    $reason
+}
+
+function ConvertTo-WslText {
+    # wsl.exe's own messages are UTF-16LE read as interleaved NULs (Pitfall 6);
+    # a Linux tool's output through it is not. Strip NULs either way and join
+    # the non-blank lines into one log-friendly line.
+    param($Lines)
+    (@($Lines | ForEach-Object { ("$_" -replace "`0", '').Trim() } | Where-Object { $_ -ne '' }) -join ' ')
+}
+
 function Invoke-MaintCompact {
     param([switch]$DryRun)
 
@@ -87,9 +179,26 @@ function Invoke-MaintCompact {
         Write-MaintLog -Message ("found " + $t.Name + ": " + $t.Path + " (" + (Format-Gb (Get-Item -LiteralPath $t.Path).Length) + ")")
     }
 
+    $docker = @($targets | Where-Object { $_.Name -eq 'Docker' })
+
     if ($DryRun) {
+        if ($docker) {
+            $dp = $docker[0].Path
+            Write-MaintLog -Message ("DRY would attach docker_data.vhdx at /mnt/wsl/$script:DockerTrimName (wsl --mount --vhd $dp --name $script:DockerTrimName), unless Docker Desktop is running")
+            Write-MaintLog -Message ("DRY would run fstrim -v /mnt/wsl/$script:DockerTrimName as root in $distro")
+            Write-MaintLog -Message ("DRY would detach docker_data.vhdx (wsl --unmount $dp)")
+        }
         Write-MaintLog -Message 'DRY would run wsl --shutdown then Optimize-VHD on the above'
         return
+    }
+
+    # Docker trim: Docker's disk mounts without discard, so its freed blocks
+    # stay allocated until something trims them; Optimize-VHD alone returned
+    # 0.03 GB of 13 on 2026-12-15. Attached and detached before the shutdown,
+    # which also releases an attach a failed detach left behind.
+    $trimFailure = $null
+    if ($docker) {
+        $trimFailure = Invoke-DockerTrim -Path $docker[0].Path -Distro $distro
     }
 
     Write-MaintLog -Message 'shutting WSL down'
@@ -121,7 +230,14 @@ function Invoke-MaintCompact {
     Write-MaintLog -Message ("total reclaimed on C: " + (Format-Gb $totalFreed))
     Write-MaintLog -Message ("C: free now " + (Get-FreeSpaceGb -DriveLetter 'C') + " GB")
 
-    if ($failed.Count -gt 0) {
-        throw ("Optimize-VHD failed for: " + ($failed -join ', ') + ". WSL was already shut down; the listed VHDX(es) were not compacted.")
+    # One throw naming every failure, the trim apart from Optimize-VHD: a run
+    # that left Docker's disk untrimmed returned less than it could.
+    $problems = @()
+    if ($trimFailure) {
+        $problems += ("Docker trim failed: " + $trimFailure + ". The free space inside Docker's disk was not returned.")
     }
+    if ($failed.Count -gt 0) {
+        $problems += ("Optimize-VHD failed for: " + ($failed -join ', ') + ". WSL was already shut down; the listed VHDX(es) were not compacted.")
+    }
+    if ($problems.Count -gt 0) { throw ($problems -join ' ') }
 }
