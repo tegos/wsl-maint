@@ -295,7 +295,7 @@ The export covers the distro only. Docker Desktop keeps images and volumes in
 `docker_data.vhdx`, which is compacted but never backed up; Docker Engine inside the
 distro keeps them in `/var/lib/docker`, which is exported.
 
-`full` runs `backup`, then `compact`. It never prunes Docker: it compacts
+`full` runs `backup`, then `compact`. It never prunes Docker: it trims and compacts
 `docker_data.vhdx` but leaves its contents alone.
 
 `backup -DryRun` does not create a missing backup directory and skips the in-distro
@@ -338,9 +338,22 @@ Before the clean step, `backup` runs `maint clean --dry-run` and parses `would f
    disks: error with the list, never a random pick. None found: warn and compact what was
    found. `defender` uses the same lookup; with no distro disk it warns, excludes the
    rest, and its summary says the disk is not excluded (exit 0, like compact).
-2. `wsl --shutdown`, then **poll `wsl -l --running -q`** until empty (60 s timeout). The
+2. **Docker trim**, only when `docker_data.vhdx` exists: attach it to the running WSL VM
+   (`wsl --mount --vhd <docker_data.vhdx> --name wsl-maint-docker`, whole disk), run
+   `fstrim -v /mnt/wsl/wsl-maint-docker` as root in `distro` (`wsl -d <distro> -u root`,
+   so no sudo is needed; this starts the distro if it is stopped), and detach it
+   (`wsl --unmount`) whatever the trim did. The log line is `Docker: trimmed <figure>
+   (fstrim)`; that figure is never added to "total reclaimed" (on a first trim fstrim counts
+   all free space). Refused while the `Docker Desktop` process runs or `docker-desktop` is in
+   `wsl -l --running -q`, or when that list cannot be read: the disk would be mounted twice.
+   A refusal, a failed attach, trim or detach, or a WSL too old for `--mount --vhd` (update
+   it with `wsl --update`) is a warning; compact still compacts both disks and then exits
+   non-zero naming the trim. A detach that failed is released by the shutdown in step 3.
+   Attaching replays the ext4 journal if Docker died uncleanly, as Docker itself would on
+   its next start. `-DryRun` prints the attach, trim and detach and does none of them.
+3. `wsl --shutdown`, then **poll `wsl -l --running -q`** until empty (60 s timeout). The
    VM holds the vhdx for a few seconds after `--shutdown`.
-3. `Optimize-VHD -Mode Full` on each disk, print "before -> after".
+4. `Optimize-VHD -Mode Full` on each disk, print "before -> after".
 
 Needs the Hyper-V PowerShell module (not on Windows Home).
 
@@ -350,8 +363,12 @@ experimental, with open corruption reports
 [#41837](https://github.com/microsoft/WSL/issues/41837), a sparse disk corrupted when
 the host drive filled up), and Docker's vhdx
 is not a WSL distro and gets no sparse support. The distro root mounts with `discard`, so
-freed blocks are trimmed online and `Optimize-VHD` reclaims them. Close Docker Desktop first, or
-it restarts its distro and holds a handle on `docker_data.vhdx`: the run fails with a
+freed blocks are trimmed online and `Optimize-VHD` reclaims them. The docker-desktop distro
+mounts `docker_data.vhdx` without `discard`, and the backup's `fstrim --all` runs in the
+distro and never sees that disk, so without step 2 its freed blocks stay allocated: on
+2026-12-15 compact returned 0.03 GB of Docker's disk untrimmed and 12.99 GB after a trim.
+Close Docker Desktop first: step 2 refuses to attach the disk while Docker runs, and
+Docker would hold a handle on `docker_data.vhdx`, so its `Optimize-VHD` fails with a
 sharing violation. No data is damaged; close Docker Desktop and retry.
 
 ### Other verbs
