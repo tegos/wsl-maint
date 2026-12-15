@@ -522,7 +522,7 @@ function Test-CompactTrimsDockerDiskBeforeShutdown {
     $r = Invoke-TrimScenario
     Assert-Null $r.Err 'a clean trim and compact does not throw'
     Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'call order: guard, attach, trim, detach, shutdown, poll, optimize x2'
-    Assert-Contains $r.Log '[info] Docker: trimmed 12.1 GiB (fstrim)' 'the log names fstrim''s figure'
+    Assert-Contains $r.Log '[info] Docker: fstrim reported 12.1 GiB discarded (not space returned; see freed below)' 'the log names fstrim''s figure'
 }
 
 # (b) fstrim fails: the disk is still detached, both disks still compacted,
@@ -534,7 +534,7 @@ function Test-FailedTrimStillDetachesAndCompactsBoth {
     Assert-Contains "$($r.Err)" 'Docker trim failed' 'the throw names the trim'
     Assert-NotContains "$($r.Err)" 'Optimize-VHD failed' 'and does not blame Optimize-VHD'
     Assert-Contains $r.Log '[warn] Docker trim failed: fstrim exited 1' 'the failure is a warning with the exit code'
-    Assert-NotContains $r.Log 'Docker: trimmed' 'no success line on a failed trim'
+    Assert-NotContains $r.Log 'Docker: fstrim reported' 'no success line on a failed trim'
     Assert-Contains $r.Log 'total reclaimed on C: 9 B' 'the compact still ran and measured'
 }
 

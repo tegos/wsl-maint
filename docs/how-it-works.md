@@ -342,9 +342,10 @@ Before the clean step, `backup` runs `maint clean --dry-run` and parses `would f
    (`wsl --mount --vhd <docker_data.vhdx> --name wsl-maint-docker`, whole disk), run
    `fstrim -v /mnt/wsl/wsl-maint-docker` as root in `distro` (`wsl -d <distro> -u root`,
    so no sudo is needed; this starts the distro if it is stopped), and detach it
-   (`wsl --unmount`) whatever the trim did. The log line is `Docker: trimmed <figure>
-   (fstrim)`; that figure is never added to "total reclaimed" (on a first trim fstrim counts
-   all free space). Refused while the `Docker Desktop` process runs or `docker-desktop` is in
+   (`wsl --unmount`) whatever the trim did. The log line is `Docker: fstrim reported <figure>
+   discarded (not space returned; see freed below)`: fstrim's own report, which on a first
+   trim counts all free space. It is never added to "total reclaimed"; Docker's "freed" is
+   the measured vhdx size change after `Optimize-VHD`. Refused while the `Docker Desktop` process runs or `docker-desktop` is in
    `wsl -l --running -q`, or when that list cannot be read: the disk would be mounted twice.
    A refusal, a failed attach, trim or detach, or a WSL too old for `--mount --vhd` (update
    it with `wsl --update`) is a warning; compact still compacts both disks and then exits

@@ -136,7 +136,9 @@ function Invoke-DockerTrim {
             # "/mnt/wsl/<name>: 12.1 GiB (12991036416 bytes) trimmed". Anchored
             # on the mount path, as stderr lines can be mixed in by 2>&1.
             if ($text -match ([regex]::Escape("/mnt/wsl/$($script:DockerTrimName):") + '\s*(.+?)\s*\(\d+ bytes\) trimmed')) { $figure = $Matches[1] }
-            Write-MaintLog -Message ("Docker: trimmed " + $figure + " (fstrim)")
+            # fstrim's own report: on a first trim it counts all free space, so
+            # it says nothing about what leaves C:. "freed" after Optimize-VHD does.
+            Write-MaintLog -Message ("Docker: fstrim reported " + $figure + " discarded (not space returned; see freed below)")
         }
     } catch {
         $reason = "fstrim did not run: $_"

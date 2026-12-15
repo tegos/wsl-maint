@@ -172,7 +172,7 @@ function Test-DockerTrimSurvivesStderrUnderStop {
     Assert-Null $r.Error 'stderr from the trim calls does not throw under Stop'
     Assert-Null $r.Result.Failure 'the trim reads as done'
     Assert-False $r.Result.DetachFailed 'and the disk as detached'
-    Assert-Contains $r.Log '[info] Docker: trimmed 1 GiB (fstrim)' 'the figure is parsed past the stderr noise'
+    Assert-Contains $r.Log '[info] Docker: fstrim reported 1 GiB discarded (not space returned; see freed below)' 'the figure is parsed past the stderr noise'
     $calls = Get-FakeExeCalls $script:FakeDir
     Assert-Contains $calls '--mount --vhd C:\x\docker_data.vhdx --name wsl-maint-docker' 'the fake recorded the attach'
     Assert-Contains $calls '-d TestDistro -u root -- fstrim -v /mnt/wsl/wsl-maint-docker' 'the fake recorded the trim'
