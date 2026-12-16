@@ -275,7 +275,7 @@ function Invoke-MaintCompact {
     # that left Docker's disk untrimmed returned less than it could.
     $problems = @()
     if ($trimFailure) {
-        $problems += ("Docker trim failed: " + $trimFailure + ". The free space inside Docker's disk was not returned.")
+        $problems += ("Docker trim failed: " + $trimFailure + ". Docker's disk was compacted without a trim, so space Docker freed but never trimmed is still inside it; run compact again to return it.")
     }
     if ($stillAttached) {
         $problems += ("Docker disk may still be attached to WSL and was not compacted: run wsl --unmount " + $stillAttached + " before starting Docker Desktop.")
