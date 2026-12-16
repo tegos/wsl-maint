@@ -503,6 +503,8 @@ function Test-FailedTrimStillDetachesAndCompactsBoth {
     Assert-NotNull $r.Err 'a failed trim reaches the exit code'
     Assert-Contains "$($r.Err)" 'Docker trim failed' 'the throw names the trim'
     Assert-NotContains "$($r.Err)" 'Optimize-VHD failed' 'and does not blame Optimize-VHD'
+    Assert-Contains "$($r.Err)" 'compacted without a trim' 'the throw says the compact still ran'
+    Assert-NotContains "$($r.Err)" 'was not returned' 'and does not claim nothing was freed'
     Assert-Contains $r.Log '[warn] Docker trim failed: fstrim exited 1' 'the failure is a warning with the exit code'
     Assert-NotContains $r.Log 'Docker: fstrim reported' 'no success line on a failed trim'
     Assert-Contains $r.Log 'total reclaimed on C: 9 B' 'the compact still ran and measured'
