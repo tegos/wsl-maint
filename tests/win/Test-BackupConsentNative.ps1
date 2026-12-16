@@ -1,5 +1,5 @@
 # win\Backup.ps1 -- Confirm-LargeDeletion (and the wsl.exe wrappers it relies
-# on, plus Compact's poll) against a REAL native process.
+# on, plus Compact's poll and Docker trim) against a REAL native process.
 #
 # REAL-PROCESS COVERAGE, narrow on purpose. Every other Backup test shadows
 # wsl.exe with a PowerShell function, which can never reproduce the
@@ -155,8 +155,33 @@ function Test-WaitWslStoppedSurvivesStderrUnderStop {
     Assert-Contains (Get-FakeExeCalls $script:FakeDir) '-l --running -q' 'the fake recorded the poll'
 }
 
+# Compact's Docker trim captures each wsl.exe call with 2>&1 (attach, fstrim,
+# detach). Under 'Stop' a stderr line from any of them must not throw, and
+# fstrim's figure is still found among the stderr noise.
+function Test-DockerTrimSurvivesStderrUnderStop {
+    $lines = @('err:warn: stderr noise', '[fstrim]out:/mnt/wsl/wsl-maint-docker: 1 GiB (1073741824 bytes) trimmed', 'exit:0')
+    $r = Invoke-WithFakeExe -Dir $script:FakeDir -Lines $lines -Script {
+        $ErrorActionPreference = 'Stop'
+        $script:Logs = @()
+        function Get-Process { [CmdletBinding()] param([string[]]$Name) }
+        $res = 'not run'
+        $err = $null
+        try { $res = Invoke-DockerTrim -Path 'C:\x\docker_data.vhdx' -Distro 'TestDistro' } catch { $err = "$_" }
+        [pscustomobject]@{ Result = $res; Error = $err; Log = ($script:Logs -join "`n") }
+    }
+    Assert-Null $r.Error 'stderr from the trim calls does not throw under Stop'
+    Assert-Null $r.Result.Failure 'the trim reads as done'
+    Assert-False $r.Result.DetachFailed 'and the disk as detached'
+    Assert-Contains $r.Log '[info] Docker: fstrim reported 1 GiB discarded (not space returned; see freed below)' 'the figure is parsed past the stderr noise'
+    $calls = Get-FakeExeCalls $script:FakeDir
+    Assert-Contains $calls '--mount --vhd C:\x\docker_data.vhdx --name wsl-maint-docker' 'the fake recorded the attach'
+    Assert-Contains $calls '-d TestDistro -u root -- fstrim -v /mnt/wsl/wsl-maint-docker' 'the fake recorded the trim'
+    Assert-Contains $calls '--unmount C:\x\docker_data.vhdx' 'the fake recorded the detach'
+}
+
 try {
     Test-FakeExeTriggersNativeCommandErrorUnderStop
+    Test-DockerTrimSurvivesStderrUnderStop
     Test-WslNoThrowSurvivesStderrUnderStop
     Test-WaitWslStoppedSurvivesStderrUnderStop
     Test-ShadowedWslRefusesToRun

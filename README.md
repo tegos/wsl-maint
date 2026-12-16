@@ -11,7 +11,8 @@ Deleting files inside WSL does not shrink the virtual disk on `C:`. A distro dis
 grew to 80 GB stays 80 GB until it is compacted. wsl-maint cleans caches inside the
 distro, prunes the Docker build cache and dangling volumes, exports the distro to a
 `zstd`-compressed backup, and compacts the distro disk (`ext4.vhdx`) and the Docker disk
-(`docker_data.vhdx`) with `Optimize-VHD`.
+(`docker_data.vhdx`) with `Optimize-VHD`, trimming the Docker disk first so its free space
+comes back too (quit Docker Desktop before `compact` or `full`).
 
 Looking is safe: `maint audit` and every `--dry-run` / `-DryRun` delete nothing. Read up
 before running `backup` (its export stops the distro: every shell and process inside it
@@ -112,9 +113,9 @@ config loads.
 ## Usage
 
 ```text
-maint.bat full        clean -> fstrim -> export -> zstd -> verify -> retention -> shutdown -> Optimize-VHD
+maint.bat full        clean -> fstrim -> export -> zstd -> verify -> retention -> compact
 maint.bat backup      same, without the compact
-maint.bat compact     wsl --shutdown, then Optimize-VHD only
+maint.bat compact     trim the Docker disk, wsl --shutdown, then Optimize-VHD (quit Docker Desktop first)
 maint.bat winclean    empty Windows %TEMP%, %LOCALAPPDATA%\Temp and the recycle bin, delete old app junk
                       and old files in the NVIDIA App driver cache
 maint.bat winclean -Dism   same, then the DISM component store cleanup (5 to 40 minutes)

@@ -29,6 +29,9 @@ function Write-MaintLog { param($Level = 'info', $Message) throw 'TEST GUARD: th
 # lookup falls back to the Packages glob under the temp LOCALAPPDATA below.
 # The registry path itself is covered in Test-Common.ps1.
 function Get-LxssDistroEntries { @() }
+# The Docker trim checks the process list for Docker Desktop. The real list
+# (Docker running on this box or not) must never decide a test.
+function Get-Process { [CmdletBinding()] param([string[]]$Name) throw 'TEST GUARD: the real Get-Process must never be reached' }
 
 $script:Polls = 0
 
@@ -335,45 +338,17 @@ function Test-MissingOptimizeVhdThrowsBeforeAnything {
 }
 
 # One VHDX failing must not silently disappear into a clean summary, and must
-# not stop the other VHDX from being compacted.
+# not stop the other VHDX from being compacted. Runs on the trim tests' strict
+# wsl.exe fake (defined below), so a wrong flag on any call fails here too.
 function Test-PartialOptimizeFailureCompactsRestThenThrows {
-    $root = New-TestDir 'compact-partial'
-    try {
-        $a = Join-Path $root 'ext4.vhdx'
-        $b = Join-Path $root 'docker_data.vhdx'
-        Set-Content -LiteralPath $a -Value 'aaaa'
-        Set-Content -LiteralPath $b -Value 'bbbb'
-        $script:Log = @()
-        $script:Optimized = @()
-        $script:WslCalls = @()
+    $r = Invoke-TrimScenario -Fake @{ OptimizeFail = 'docker_data.vhdx' }
 
-        function wsl.exe { [CmdletBinding()] param([Parameter(ValueFromRemainingArguments = $true)]$WslArgs) $script:WslCalls += 'RAW-WSL-REACHED'; $global:LASTEXITCODE = 0 }
-        function Invoke-Wsl { param($Arguments) $script:WslCalls += ($Arguments -join ' ') }
-        function Wait-WslStopped { param($TimeoutSeconds, $PollSeconds) $script:WslCalls += 'wait' }
-        function Optimize-VHD {
-            [CmdletBinding()] param($Path, $Mode)
-            $script:Optimized += $Path
-            if ($Path -like '*docker_data.vhdx') { throw 'The process cannot access the file' }
-        }
-        function Write-MaintLog { param($Level = 'info', $Message) $script:Log += "[$Level] $Message" }
-        function Format-Gb { param([long]$Bytes) "$Bytes B" }
-        function Get-WslVhdxPaths {
-            @([pscustomobject]@{ Name = 'Ubuntu'; Path = $a }, [pscustomobject]@{ Name = 'Docker'; Path = $b })
-        }
-        function Get-FreeSpaceGb { param($DriveLetter) 123.45 }
-
-        $err = $null
-        try { Invoke-MaintCompact } catch { $err = $_ }
-        $log = $script:Log -join "`n"
-
-        Assert-NotNull $err 'a failed Optimize-VHD surfaces as a throw'
-        Assert-Contains "$err" 'failed for: Docker' 'the throw names the VHDX that failed'
-        Assert-Eq 2 @($script:Optimized).Count 'the healthy VHDX was still compacted after the failure'
-        Assert-Contains $log '[warn] Docker: Optimize-VHD failed' 'the failure is logged as a warning'
-        Assert-Contains $log 'total reclaimed' 'the summary still runs'
-        Assert-NotContains ($script:WslCalls -join ' ') 'RAW-WSL-REACHED' 'the real wsl.exe was never invoked'
-        Assert-Contains ($script:WslCalls -join ' ') '--shutdown' 'the shutdown went through the shadowed Invoke-Wsl'
-    } finally { Remove-TestDir $root }
+    Assert-NotNull $r.Err 'a failed Optimize-VHD surfaces as a throw'
+    Assert-Contains "$($r.Err)" 'failed for: Docker' 'the throw names the VHDX that failed'
+    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'the healthy VHDX was still compacted, every wsl call had a known shape'
+    Assert-Contains $r.Log '[warn] Docker: Optimize-VHD failed' 'the failure is logged as a warning'
+    Assert-Contains $r.Log 'total reclaimed' 'the summary still runs'
+    Assert-Contains $r.Log '[info] wsl --shutdown' 'the shutdown went through Invoke-Wsl'
 }
 
 # A profile dir with brackets puts them in LOCALAPPDATA and so in every vhdx
@@ -413,6 +388,232 @@ function Test-BracketedLocalAppDataFindsAndSizesBothDisks {
     } finally { Remove-TestDir $root }
 }
 
+# --- Docker trim -------------------------------------------------------------
+# Compact attaches docker_data.vhdx to the WSL VM, runs fstrim on it from the
+# configured distro and detaches it, all before wsl --shutdown. LOGIC-ONLY like
+# the rest of this file: wsl.exe is a shadow, and the real binary's stream
+# behaviour is covered by Invoke-WslNoThrow's native tests.
+#
+# One fake wsl.exe for every trim test. It knows exactly the argument shapes
+# compact sends, records each as a short token in call order, and exits 1 on
+# any other shape (recorded as UNKNOWN), so a wrong flag fails the test
+# instead of passing by a too-permissive shadow (REVIEW.md, Tests).
+$script:TrimName = 'wsl-maint-docker'
+function Invoke-TrimScenario {
+    param(
+        [hashtable]$Fake = @{},
+        [switch]$NoDocker,
+        [switch]$DryRun,
+        [string[]]$Processes = @()
+    )
+    $root = New-TestDir 'compact-trim'
+    try {
+        $ub = Join-Path $root 'ext4.vhdx'
+        $dk = Join-Path $root 'docker_data.vhdx'
+        Set-Content -LiteralPath $ub -Value 'aaaa'
+        Set-Content -LiteralPath $dk -Value 'bbbbbbbbbb'
+        $script:F = @{
+            Docker      = $dk
+            Running     = @(); ListExit = 0
+            MountExit   = 0; MountOut   = @()
+            TrimExit    = 0; TrimOut    = @("/mnt/wsl/$($script:TrimName): 12.1 GiB (12991036416 bytes) trimmed")
+            UnmountExit = 0; UnmountOut = @()
+        }
+        foreach ($k in $Fake.Keys) { $script:F[$k] = $Fake[$k] }
+        $script:Calls = @()
+        $script:Log = @()
+        $script:Procs = $Processes
+        $script:Targets = @([pscustomobject]@{ Name = 'Ubuntu'; Path = $ub })
+        if (-not $NoDocker) { $script:Targets += [pscustomobject]@{ Name = 'Docker'; Path = $dk } }
+
+        function wsl.exe {
+            [CmdletBinding()] param([Parameter(ValueFromRemainingArguments = $true)]$WslArgs)
+            $a = @($WslArgs | ForEach-Object { "$_" })
+            $s = $a -join ' '
+            $f = $script:F
+            if ($s -eq '-l --running -q') {
+                $script:Calls += 'list'; $global:LASTEXITCODE = $f.ListExit; return $f.Running
+            }
+            if ($a.Count -eq 5 -and $a[0] -eq '--mount' -and $a[1] -eq '--vhd' -and $a[2] -ceq $f.Docker -and $a[3] -eq '--name' -and $a[4] -ceq $script:TrimName) {
+                $script:Calls += 'mount'; $global:LASTEXITCODE = $f.MountExit; return $f.MountOut
+            }
+            if ($s -ceq "-d Ubuntu -u root -- fstrim -v /mnt/wsl/$($script:TrimName)") {
+                $script:Calls += 'fstrim'
+                if ($f.TrimThrow) { throw 'The term ''wsl.exe'' is not recognized' }
+                $global:LASTEXITCODE = $f.TrimExit; return $f.TrimOut
+            }
+            if ($a.Count -eq 2 -and $a[0] -eq '--unmount' -and $a[1] -ceq $f.Docker) {
+                # UnmountExit may be a list: one exit code per detach attempt.
+                $i = @($script:Calls | Where-Object { $_ -eq 'unmount' }).Count
+                $codes = @($f.UnmountExit)
+                $script:Calls += 'unmount'
+                $global:LASTEXITCODE = $codes[[Math]::Min($i, $codes.Count - 1)]
+                if ($LASTEXITCODE -ne 0) { return $f.UnmountOut }
+                return
+            }
+            if ($s -eq '--shutdown') {
+                $script:Calls += 'shutdown'; $f.Running = @(); $f.ListExit = 0; $global:LASTEXITCODE = 0; return
+            }
+            $script:Calls += "UNKNOWN($s)"; $global:LASTEXITCODE = 1
+        }
+        # Invoke-Wsl as the real one behaves (log, call, throw on non-zero),
+        # but ending in the fake above, so the shutdown lands in the same
+        # ordered call list as the trim.
+        function Invoke-Wsl {
+            param($Arguments)
+            $script:Log += "[info] wsl " + ($Arguments -join ' ')
+            wsl.exe @Arguments
+            if ($LASTEXITCODE -ne 0) { throw ("wsl exited " + $LASTEXITCODE + ": wsl " + ($Arguments -join ' ')) }
+        }
+        function Get-Process {
+            [CmdletBinding()] param([string[]]$Name)
+            foreach ($n in $Name) { if ($script:Procs -contains $n) { [pscustomobject]@{ ProcessName = $n } } }
+        }
+        function Optimize-VHD {
+            [CmdletBinding()] param($Path, $Mode)
+            $script:Calls += ('optimize ' + (Split-Path -Leaf $Path))
+            if ($script:F.OptimizeFail -and (Split-Path -Leaf $Path) -eq $script:F.OptimizeFail) { throw 'The process cannot access the file' }
+            # Docker's disk shrinks from 12 to 3 bytes: the one measured gain.
+            if ($Path -like '*docker_data.vhdx') { Set-Content -LiteralPath $Path -Value 'b' }
+        }
+        function Write-MaintLog { param($Level = 'info', $Message) $script:Log += "[$Level] $Message" }
+        function Get-WslVhdxPaths { param($Distro) $script:Targets }
+        function Format-Gb { param([long]$Bytes) "$Bytes B" }
+        function Get-FreeSpaceGb { param($DriveLetter) 100 }
+
+        $err = $null
+        try { Invoke-MaintCompact -DryRun:$DryRun } catch { $err = "$_" }
+        [pscustomobject]@{ Calls = ($script:Calls -join ','); Log = ($script:Log -join "`n"); Err = $err }
+    } finally { Remove-TestDir $root }
+}
+
+# (a) attach, trim, detach, then the old path: shutdown, poll, optimize both.
+function Test-CompactTrimsDockerDiskBeforeShutdown {
+    $r = Invoke-TrimScenario
+    Assert-Null $r.Err 'a clean trim and compact does not throw'
+    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'call order: guard, attach, trim, detach, shutdown, poll, optimize x2'
+    Assert-Contains $r.Log '[info] Docker: fstrim reported 12.1 GiB discarded (not space returned; see freed below)' 'the log names fstrim''s figure'
+}
+
+# (b) fstrim fails: the disk is still detached, both disks still compacted,
+# and the run ends in a throw that names the trim, apart from Optimize-VHD.
+function Test-FailedTrimStillDetachesAndCompactsBoth {
+    $r = Invoke-TrimScenario -Fake @{ TrimExit = 1; TrimOut = @('fstrim: /mnt/wsl/wsl-maint-docker: the discard operation is not supported') }
+    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'detach, shutdown and both optimizes still run'
+    Assert-NotNull $r.Err 'a failed trim reaches the exit code'
+    Assert-Contains "$($r.Err)" 'Docker trim failed' 'the throw names the trim'
+    Assert-NotContains "$($r.Err)" 'Optimize-VHD failed' 'and does not blame Optimize-VHD'
+    Assert-Contains $r.Log '[warn] Docker trim failed: fstrim exited 1' 'the failure is a warning with the exit code'
+    Assert-NotContains $r.Log 'Docker: fstrim reported' 'no success line on a failed trim'
+    Assert-Contains $r.Log 'total reclaimed on C: 9 B' 'the compact still ran and measured'
+}
+
+# (c) the attach fails: nothing to trim or detach, both disks compacted, and
+# the run still fails at the end. wsl.exe's own message is UTF-16LE, so the
+# fake returns it NUL-interleaved and the log must show it readable.
+function Test-FailedAttachSkipsTrimAndCompactsBoth {
+    $msg = ('The process cannot access the file because it is being used by another process.'.ToCharArray() | ForEach-Object { "$_`0" }) -join ''
+    $r = Invoke-TrimScenario -Fake @{ MountExit = -1; MountOut = @($msg) }
+    Assert-Eq 'list,mount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'no fstrim or detach after a failed attach; both optimizes run'
+    Assert-Contains "$($r.Err)" 'Docker trim failed' 'the throw names the trim'
+    Assert-Contains $r.Log '[warn] Docker trim failed: wsl --mount exited -1: The process cannot access the file' 'the warning carries wsl''s message, NULs stripped'
+    Assert-Contains $r.Log 'total reclaimed on C: 9 B' 'the compact still ran'
+}
+
+# (14) An inbox WSL too old for `wsl --mount --vhd` rejects the flag. That is
+# a skip with a hint to update WSL, still a failure for the exit code.
+function Test-WslWithoutMountVhdWarnsAndCompactsBoth {
+    $r = Invoke-TrimScenario -Fake @{ MountExit = -1; MountOut = @('Invalid command line argument: --vhd', 'Usage: wsl.exe [Argument] [Options...] [CommandLine]') }
+    Assert-Eq 'list,mount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'skip the trim, compact both'
+    Assert-Contains $r.Log '[warn] Docker trim skipped: this WSL has no wsl --mount --vhd' 'the old WSL is named as the reason'
+    Assert-Contains $r.Log 'wsl --update' 'and the way out'
+    Assert-Contains "$($r.Err)" 'Docker trim' 'still a failure for the exit code'
+}
+
+# (g) the detach fails after a good trim. Whether `wsl --shutdown` drops a
+# `wsl --mount` attach is not relied on: the detach is retried once after the
+# shutdown. Retry works: shut down again (the retry started the VM), then
+# compact both disks; the run is clean, as everything it promised happened.
+function Test-FailedDetachIsRetriedAfterShutdown {
+    $r = Invoke-TrimScenario -Fake @{ UnmountExit = @(1, 0); UnmountOut = @('Wsl/Service/DetachDisk/E_FAIL') }
+    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,unmount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'retry the detach after the shutdown, shut down again, then optimize both'
+    Assert-Contains $r.Log '[warn] Docker disk detach failed: wsl --unmount exited 1: Wsl/Service/DetachDisk/E_FAIL; retrying after the shutdown' 'the first failure is a warning'
+    Assert-Contains $r.Log '[info] Docker disk detached on retry' 'the retry is logged'
+    Assert-Null $r.Err 'a detach that worked on retry is not a failure'
+}
+
+# Retry fails too: the Docker disk may still be attached, so it is not
+# compacted, the user is told to detach it before starting Docker, and the
+# run fails. The distro disk is still compacted after another shutdown.
+function Test-FailedDetachRetryFailsSkipsDockerCompact {
+    $r = Invoke-TrimScenario -Fake @{ UnmountExit = @(1, 1); UnmountOut = @('Wsl/Service/DetachDisk/E_FAIL') }
+    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,unmount,shutdown,list,optimize ext4.vhdx' $r.Calls 'no Optimize-VHD on a disk that may still be attached'
+    Assert-Contains $r.Log ('[warn] docker_data.vhdx may still be attached to WSL. Run: wsl --unmount ' + $script:F.Docker + ' before starting Docker Desktop') 'a loud warning with the exact command'
+    Assert-Contains $r.Log '[warn] Docker: not compacted' 'the skip is said'
+    Assert-Contains "$($r.Err)" 'Docker disk may still be attached' 'it reaches the exit code'
+    Assert-Contains "$($r.Err)" ('wsl --unmount ' + $script:F.Docker) 'with the command to run'
+}
+
+# A trim call that throws instead of exiting non-zero: the detach is in a
+# finally, and the throw becomes a recorded failure, not an aborted compact.
+function Test-ThrowingTrimStillDetachesAndCompactsBoth {
+    $r = Invoke-TrimScenario -Fake @{ TrimThrow = $true }
+    Assert-Eq 'list,mount,fstrim,unmount,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'detach, shutdown and both optimizes after a throwing trim'
+    Assert-Contains "$($r.Err)" 'Docker trim failed: fstrim did not run' 'the throw is reported as a trim failure'
+}
+
+# (d) docker-desktop in `wsl -l --running -q` (UTF-16LE, so NUL-interleaved):
+# the disk is mounted there, never attach it a second time.
+function Test-RunningDockerDistroRefusesTheAttach {
+    $nul = ('docker-desktop'.ToCharArray() | ForEach-Object { "$_`0" }) -join ''
+    $r = Invoke-TrimScenario -Fake @{ Running = @(("U`0b`0u`0n`0t`0u`0"), $nul) }
+    Assert-Eq 'list,shutdown,list,optimize ext4.vhdx,optimize docker_data.vhdx' $r.Calls 'no attach while docker-desktop runs; compact goes on'
+    Assert-Contains $r.Log '[warn] Docker trim skipped: Docker Desktop is running (docker-desktop distro); quit Docker Desktop' 'the warning says what to do'
+    Assert-Contains "$($r.Err)" 'Docker trim failed' 'a refused trim reaches the exit code'
+}
+
+function Test-RunningDockerDesktopRefusesTheAttach {
+    $r = Invoke-TrimScenario -Processes @('Docker Desktop')
+    Assert-NotContains $r.Calls 'mount' 'no attach while the Docker Desktop process runs'
+    Assert-Contains $r.Log '[warn] Docker trim skipped: Docker Desktop is running (process); quit Docker Desktop' 'the warning says what to do'
+    Assert-Contains "$($r.Err)" 'Docker trim failed' 'a refused trim reaches the exit code'
+}
+
+# A failed `wsl -l --running -q` says nothing about docker-desktop: an
+# unknown is never read as "not running" (as in Wait-WslStopped).
+function Test-UnreadableRunningListRefusesTheAttach {
+    $r = Invoke-TrimScenario -Fake @{ ListExit = 1 }
+    Assert-NotContains $r.Calls 'mount' 'no attach when the running list cannot be read'
+    Assert-Contains $r.Log '[warn] Docker trim skipped: could not list running distros (wsl -l --running -q exited 1)' 'the unknown is named'
+    Assert-Contains "$($r.Err)" 'Docker trim failed' 'and reaches the exit code'
+}
+
+# (e) a box without Docker Desktop: no attach, no new warning, clean exit.
+function Test-NoDockerDiskMeansNoTrimAndNoWarning {
+    $r = Invoke-TrimScenario -NoDocker
+    Assert-Eq 'shutdown,list,optimize ext4.vhdx' $r.Calls 'no guard listing, attach or trim without docker_data.vhdx'
+    Assert-NotContains $r.Log '[warn]' 'no warning'
+    Assert-Null $r.Err 'a clean run'
+}
+
+# (f) -DryRun names the three trim actions and does none of them.
+function Test-DryRunOnlyNamesTheTrim {
+    $r = Invoke-TrimScenario -DryRun
+    Assert-Eq '' $r.Calls 'no wsl.exe or Optimize-VHD call at all'
+    Assert-Contains $r.Log ('DRY would attach ' + 'docker_data.vhdx') 'attach is named'
+    Assert-Contains $r.Log "DRY would run fstrim -v /mnt/wsl/$($script:TrimName) as root in Ubuntu" 'trim is named'
+    Assert-Contains $r.Log 'DRY would detach docker_data.vhdx' 'detach is named'
+    Assert-Null $r.Err 'a dry run does not throw'
+}
+
+# (h) "total reclaimed" is the measured file size change (9 B here), never
+# fstrim's 12.1 GiB, which counts all free space on a first trim.
+function Test-TotalReclaimedIgnoresFstrimFigure {
+    $r = Invoke-TrimScenario
+    Assert-Contains $r.Log '[info] Docker: 12 B -> 3 B (freed 9 B)' 'Docker''s freed is the measured size change'
+    Assert-Contains $r.Log '[info] total reclaimed on C: 9 B' 'the total is the measured sum only'
+}
+
 Test-NonZeroExitWithEmptyStdoutIsNotStopped
 Test-GenuinelyStoppedReturnsPromptly
 Test-StillRunningKeepsPollingThenThrows
@@ -431,5 +632,18 @@ Test-DryRunNeverShutsDownOrOptimizes
 Test-MissingOptimizeVhdThrowsBeforeAnything
 Test-PartialOptimizeFailureCompactsRestThenThrows
 Test-BracketedLocalAppDataFindsAndSizesBothDisks
+Test-CompactTrimsDockerDiskBeforeShutdown
+Test-FailedTrimStillDetachesAndCompactsBoth
+Test-FailedAttachSkipsTrimAndCompactsBoth
+Test-WslWithoutMountVhdWarnsAndCompactsBoth
+Test-FailedDetachIsRetriedAfterShutdown
+Test-FailedDetachRetryFailsSkipsDockerCompact
+Test-ThrowingTrimStillDetachesAndCompactsBoth
+Test-RunningDockerDistroRefusesTheAttach
+Test-RunningDockerDesktopRefusesTheAttach
+Test-UnreadableRunningListRefusesTheAttach
+Test-NoDockerDiskMeansNoTrimAndNoWarning
+Test-DryRunOnlyNamesTheTrim
+Test-TotalReclaimedIgnoresFstrimFigure
 
 Write-AssertSummary

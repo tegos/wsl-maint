@@ -58,10 +58,10 @@ wsl-maint - Windows side
 usage: maint.bat <command> [-DryRun] [-Unattended] [-Verify] [-NoClean] [-Dism]
 
 commands:
-  full        clean -> fstrim -> export -> zstd -> verify -> retention -> shutdown -> Optimize-VHD
+  full        clean -> fstrim -> export -> zstd -> verify -> retention -> compact
   backup      clean -> fstrim -> export -> zstd -> verify -> retention
               (-NoClean on backup/full: skip the clean, e.g. for a first backup)
-  compact     shutdown + Optimize-VHD only
+  compact     Docker disk trim + shutdown + Optimize-VHD (quit Docker Desktop first)
   winclean    Windows TEMP, %LOCALAPPDATA%\Temp, recycle bin, and app junk in
               %LOCALAPPDATA% older than winclean_age days (crash dumps, updater installers),
               old files in the NVIDIA App driver cache under %ProgramData%
