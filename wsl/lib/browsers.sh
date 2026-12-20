@@ -81,7 +81,7 @@ _pw_scan_roots_into_bjs() {
       if drive=$(_pw_missing_default_root_ok "$root"); then
         continue
       fi
-      log_warn "playwright scan root $root is missing and drive $drive looks unmounted or empty"
+      log_warn "playwright scan root $root is missing and drive $drive looks unmounted or empty$origin"
       incomplete=1
       continue
     fi
@@ -99,6 +99,89 @@ _pw_scan_roots_into_bjs() {
   return 0
 }
 
+# One link target: the package dir itself, whose browsers.json is read
+# directly, as Playwright's own GC does (no find, so a fork whose path has no
+# "playwright", e.g. patchright-core sharing this cache, is not dropped). A
+# target that exists without a readable browsers.json fails closed. A missing
+# target is a deleted project and is skipped, unless it is unscanned rather
+# than gone: its path, as written or with symlinks resolved (~/work ->
+# /mnt/d/work), sits on an unmounted or empty /mnt drive, or its deepest
+# existing ancestor cannot be searched (so the target may exist after all).
+# Same caller-scoped bjs / incomplete contract as _pw_scan_roots_into_bjs.
+_pw_link_target_into_bjs() {
+  local target="$1" f="$2" registry="$3" resolved drive anc
+  if [ -e "$target" ]; then
+    if [ -f "$target/browsers.json" ] && [ -r "$target/browsers.json" ]; then
+      bjs+="$target/browsers.json"$'\n'
+    else
+      log_warn "playwright link file $f ($registry) points at $target, which has no readable browsers.json; results incomplete"
+      incomplete=1
+    fi
+    return 0
+  fi
+  resolved=$(realpath -m -- "$target" 2>/dev/null) || resolved="$target"
+  if ! drive=$(_pw_missing_default_root_ok "$target") \
+     || ! drive=$(_pw_missing_default_root_ok "$resolved"); then
+    log_warn "playwright link target $target (resolves to $resolved) is missing and drive $drive looks unmounted or empty (target of $f, $registry)"
+    incomplete=1
+    return 0
+  fi
+  anc="$target"
+  while [ ! -e "$anc" ] && [ "$anc" != / ]; do
+    anc=$(dirname -- "$anc")
+  done
+  if [ ! -d "$anc" ] || [ ! -x "$anc" ]; then
+    log_warn "playwright link target $target is missing, but $anc cannot be searched, so it may exist (target of $f, $registry); results incomplete"
+    incomplete=1
+  fi
+  return 0
+}
+
+# Playwright registers every install it makes: <cache>/.links/<hash> holds the
+# absolute path of the package dir with that install's browsers.json. Each
+# link target is read as one more package (see _pw_link_target_into_bjs), so
+# a project outside every root still pins its revision. Not every install
+# registers (a project pinning 1243 had no link on 07.12.2026), so this adds
+# to the roots, never replaces them. Anything that
+# hides a link (unreadable dir or file, a format we do not know) fails the
+# scan closed. Empty content (a half-written entry) is skipped. No .links dir
+# (older Playwright, no installs) adds nothing. Same caller-scoped bjs /
+# incomplete contract as _pw_scan_roots_into_bjs.
+_pw_scan_links_into_bjs() {
+  local links="$1/.links" f target
+  local registry="Playwright's own install registry, not maint.conf"
+  [ -e "$links" ] || return 0
+  if [ ! -d "$links" ] || [ ! -r "$links" ] || [ ! -x "$links" ]; then
+    log_warn "playwright link registry $links ($registry) is unreadable; results incomplete"
+    incomplete=1
+    return 0
+  fi
+  # NUL-separated: a newline in a link file name cannot forge a second path.
+  while IFS= read -r -d '' f; do
+    if ! target=$(cat -- "$f" 2>/dev/null); then
+      log_warn "cannot read playwright link file $f ($registry); results incomplete"
+      incomplete=1
+      continue
+    fi
+    [ -n "${target//[[:space:]]/}" ] || continue
+    case "$target" in
+      /*) ;;
+      *)
+        log_warn "playwright link file $f ($registry) does not hold an absolute path: $(printf '%q' "$target"); results incomplete"
+        incomplete=1
+        continue ;;
+    esac
+    case "$target" in
+      *$'\n'*)
+        log_warn "playwright link file $f ($registry) holds more than one line: $(printf '%q' "$target"); results incomplete"
+        incomplete=1
+        continue ;;
+    esac
+    _pw_link_target_into_bjs "$target" "$f" "$registry"
+  done < <(find "$links" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+  return 0
+}
+
 # Every chromium revision any installed playwright asks for. Returns 1 when
 # the scan was incomplete; see the fail-closed note below.
 #
@@ -107,7 +190,7 @@ _pw_scan_roots_into_bjs() {
 # per run, which needed a cache file named per (pid, start-time) and an EXIT
 # trap to remove it.
 pw_wanted_revisions() {
-  local roots_file="${1:-}" result
+  local roots_file="${1:-}" cache="${2:-}" result
 
   if [ -z "$roots_file" ] || [ ! -f "$roots_file" ]; then
     roots_file=""
@@ -134,6 +217,7 @@ pw_wanted_revisions() {
     _pw_scan_roots_into_bjs builtin "" <<< "$(pw_scan_roots)"
     _pw_scan_roots_into_bjs strict " (listed in pw_scan_roots_extra in ${CFG_CONFIG_FILE:-maint.conf}; remove it there if it is gone for good)" <<< "$(pw_scan_roots_extra)"
   fi
+  [ -n "$cache" ] && _pw_scan_links_into_bjs "$cache"
 
   while IFS= read -r bj; do
     [ -n "$bj" ] || continue
@@ -154,7 +238,7 @@ pw_wanted_revisions() {
 pw_orphan_dirs() {
   local cache="$1" wanted d rev
   [ -d "$cache" ] || return 0
-  if ! wanted=$(pw_wanted_revisions); then
+  if ! wanted=$(pw_wanted_revisions "" "$cache"); then
     log_warn "playwright scan incomplete; skipping orphan prune for safety (nothing deleted this run)"
     return 0
   fi

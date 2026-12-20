@@ -357,6 +357,14 @@ assert_fails "printf '%s' \"\$out\" | grep -q 'DRY .*chromium-1234'" "missing ex
 assert_contains "$out" "$TMP/nothing-here (listed in pw_scan_roots_extra in $TMP/pw-gone.conf" "missing extra scan root: named, with the file to fix"
 out=$(env -u PW_ROOTS_FILE "$MAINT" clean --dry-run --rules "$TMP/pwc.rules" 2>&1)
 assert_contains "$out" "no installed playwright found" "without the extra root nothing pins anything and the prune is skipped"
+# Playwright's .links registry in the rule's cache: a project outside every
+# scan root, with no extra roots configured, still pins its revision.
+mkdir -p "$TMP/pwc/.links"
+printf '%s' "$TMP/proj/app/node_modules/playwright-core" > "$TMP/pwc/.links/abc123"
+out=$(env -u PW_ROOTS_FILE "$MAINT" clean --dry-run --rules "$TMP/pwc.rules" 2>&1)
+assert_contains "$out" "DRY $TMP/pwc/chromium-1234" ".links: the unpinned revision is targeted"
+assert_fails "printf '%s' \"\$out\" | grep -q 'chromium-1217'" ".links: the revision a linked project pins is kept"
+rm -rf "$TMP/pwc/.links"
 
 # Inherited environment: a generic ASSUME_YES or DRY_RUN another tool exported
 # must not answer yes or turn a real run into a silent dry one. Only --yes and

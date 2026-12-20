@@ -98,13 +98,15 @@ comments, parsed, never executed. An unknown key stops every command with `file:
 | `winclean_extra` | empty | extra app-junk patterns for `winclean`, `\|`-separated, relative to `%LOCALAPPDATA%` |
 | `docker_guard_extra` | empty | extra volume name patterns never pruned, `\|`-separated regex |
 | `docker_named_volumes` | `no` | `yes` = `maint docker` prunes named dangling volumes too, like `--named-volumes` |
-| `pw_scan_roots_extra` | empty | extra dirs scanned for Playwright pins, `:`-separated |
+| `pw_scan_roots_extra` | empty | extra dirs scanned for Playwright pins, `:`-separated; a backstop for installs Playwright's `.links` registry misses |
 
 `docker_guard_extra` matches anywhere in the name, so `myapp` guards `myapp_db` and
 `myapp_cache`. It applies to named volumes, so set it before your first
-`maint docker --named-volumes --yes`. Put your project dirs in
-`pw_scan_roots_extra` so the browsers they pin are not treated as orphans. The
-Playwright rule is `auto=no` for that reason: it runs only with `--all`. In
+`maint docker --named-volumes --yes`. The Playwright rule also scans every project
+Playwright registered in its cache's `.links` directory, but some installs never
+register, so put your project dirs in `pw_scan_roots_extra` too, so the browsers they
+pin are not treated as orphans. The Playwright rule is `auto=no` for that reason: it
+runs only with `--all`. In
 `winclean_extra` each `\`-separated segment matches one folder level, e.g.
 `TechSmith\Updater\Installers\*.exe`. Only `*` and `?` are wildcards (`[` and `]` are
 literal); a drive, a leading `\`, a `..` or an empty segment is refused when the
