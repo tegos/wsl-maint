@@ -99,13 +99,50 @@ _pw_scan_roots_into_bjs() {
   return 0
 }
 
+# One link target: the package dir itself, whose browsers.json is read
+# directly, as Playwright's own GC does (no find, so a fork whose path has no
+# "playwright", e.g. patchright-core sharing this cache, is not dropped). A
+# target that exists without a readable browsers.json fails closed. A missing
+# target is a deleted project and is skipped, unless it is unscanned rather
+# than gone: its path, as written or with symlinks resolved (~/work ->
+# /mnt/d/work), sits on an unmounted or empty /mnt drive, or its deepest
+# existing ancestor cannot be searched (so the target may exist after all).
+# Same caller-scoped bjs / incomplete contract as _pw_scan_roots_into_bjs.
+_pw_link_target_into_bjs() {
+  local target="$1" f="$2" registry="$3" resolved drive anc
+  if [ -e "$target" ]; then
+    if [ -f "$target/browsers.json" ] && [ -r "$target/browsers.json" ]; then
+      bjs+="$target/browsers.json"$'\n'
+    else
+      log_warn "playwright link file $f ($registry) points at $target, which has no readable browsers.json; results incomplete"
+      incomplete=1
+    fi
+    return 0
+  fi
+  resolved=$(realpath -m -- "$target" 2>/dev/null) || resolved="$target"
+  if ! drive=$(_pw_missing_default_root_ok "$target") \
+     || ! drive=$(_pw_missing_default_root_ok "$resolved"); then
+    log_warn "playwright link target $target (resolves to $resolved) is missing and drive $drive looks unmounted or empty (target of $f, $registry)"
+    incomplete=1
+    return 0
+  fi
+  anc="$target"
+  while [ ! -e "$anc" ] && [ "$anc" != / ]; do
+    anc=$(dirname -- "$anc")
+  done
+  if [ ! -d "$anc" ] || [ ! -x "$anc" ]; then
+    log_warn "playwright link target $target is missing, but $anc cannot be searched, so it may exist (target of $f, $registry); results incomplete"
+    incomplete=1
+  fi
+  return 0
+}
+
 # Playwright registers every install it makes: <cache>/.links/<hash> holds the
 # absolute path of the package dir with that install's browsers.json. Each
-# link target is scanned as one more scan root, so a project outside every
-# root still pins its revision. Not every install registers (a project pinning
-# 1243 had no link on 07.12.2026), so this adds to the roots, never replaces
-# them. A target that is gone is a deleted project and is skipped like a
-# missing built-in root (fatal only on an unmounted /mnt drive). Anything that
+# link target is read as one more package (see _pw_link_target_into_bjs), so
+# a project outside every root still pins its revision. Not every install
+# registers (a project pinning 1243 had no link on 07.12.2026), so this adds
+# to the roots, never replaces them. Anything that
 # hides a link (unreadable dir or file, a format we do not know) fails the
 # scan closed. Empty content (a half-written entry) is skipped. No .links dir
 # (older Playwright, no installs) adds nothing. Same caller-scoped bjs /
@@ -140,7 +177,7 @@ _pw_scan_links_into_bjs() {
         incomplete=1
         continue ;;
     esac
-    _pw_scan_roots_into_bjs builtin " (target of $f, $registry)" <<< "$target"
+    _pw_link_target_into_bjs "$target" "$f" "$registry"
   done < <(find "$links" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
   return 0
 }

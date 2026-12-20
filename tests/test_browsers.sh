@@ -309,6 +309,55 @@ assert_eq "1217
 1234
 1417" "$(PW_ROOTS_FILE="" pw_wanted_revisions "$TMP/roots" "$TMP/lcache")" ".links: a revision pinned via a link and a root is wanted once"
 
+# A link target is the package dir itself: its browsers.json is read
+# directly, as Playwright's own GC does, even when the path has no
+# "playwright" in it (a fork such as patchright-core sharing the cache).
+mkdir -p "$TMP/fork/node_modules/patchright-core"
+echo '{"browsers": [{"name": "chromium", "revision": "1300"}]}' \
+  > "$TMP/fork/node_modules/patchright-core/browsers.json"
+set_links "$TMP/fork/node_modules/patchright-core"
+links_case
+assert_eq "$TMP/lcache/chromium-1234" "$l_out" ".links: a fork whose path has no 'playwright' keeps its revision"
+assert_eq "" "$l_err" ".links: a live fork link warns about nothing"
+
+# A target that exists but has no browsers.json is a format we do not know:
+# the pin it may hold is unseen, so the prune is blocked and the link named.
+mkdir -p "$TMP/nobj/node_modules/playwright-core"
+set_links "$TMP/linked/node_modules/playwright-core" "$TMP/nobj/node_modules/playwright-core"
+links_case
+assert_eq "" "$l_out" ".links: a target without browsers.json blocks the prune"
+assert_contains "$l_err" "$TMP/lcache/.links/link2" ".links: the link file whose target has no browsers.json is named"
+assert_contains "$l_err" "skipping orphan prune" ".links: a target without browsers.json skips the prune"
+
+# A missing target reached through a symlink onto an unmounted drive
+# (~/work -> /mnt/d/work, /mnt/d empty) is unscanned, not deleted: blocked.
+rm -rf "$FAKE_MNT"; mkdir -p "$FAKE_MNT/d"
+ln -s "$FAKE_MNT/d/work" "$TMP/homework"
+set_links "$TMP/linked/node_modules/playwright-core" "$TMP/homework/proj/node_modules/playwright-core"
+links_case true
+assert_eq "" "$l_out" ".links: a missing target behind a symlink to an empty drive blocks the prune"
+assert_contains "$l_err" "$FAKE_MNT/d" ".links: the drive behind the symlink is named"
+assert_contains "$l_err" "$TMP/lcache/.links/link2" ".links: the link through the symlink is named"
+links_case false
+assert_eq "" "$l_out" ".links: a missing target behind a symlink to a non-mountpoint blocks the prune"
+mkdir -p "$FAKE_MNT/d/other"
+links_case true
+assert_eq "$EXPECT_1300" "$l_out" ".links: a missing target behind a symlink to a mounted drive is skipped"
+assert_eq "" "$l_err" ".links: a deleted project behind a symlink warns about nothing"
+
+# A missing target whose deepest existing ancestor cannot be searched may
+# exist after all: blocked. Skipped as root, where permissions don't bite.
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$TMP/locked"
+  set_links "$TMP/linked/node_modules/playwright-core" "$TMP/locked/proj/node_modules/playwright-core"
+  chmod 000 "$TMP/locked"
+  links_case
+  chmod 755 "$TMP/locked"
+  assert_eq "" "$l_out" ".links: a target under an unsearchable dir blocks the prune"
+  assert_contains "$l_err" "$TMP/lcache/.links/link2" ".links: the link under an unsearchable dir is named"
+  assert_contains "$l_err" "$TMP/locked" ".links: the unsearchable dir is named"
+fi
+
 # No .links dir (older Playwright, or nothing installed): as before the
 # registry existed, only the roots count.
 rm -rf "$TMP/lcache/.links"
