@@ -149,7 +149,8 @@ Each Playwright version pins its own Chromium revision, so upgrades leave orphan
    `pw_scan_roots_extra` directory, and every target in the cache's own `.links`
    directory. Playwright writes one file there per install, holding the path of the
    package that has the `browsers.json`, so a registered project anywhere on disk is
-   scanned. `.links` misses some installs (seen 07.12.2026), so put your project
+   scanned. That `browsers.json` is read directly, as Playwright's own cleanup does, so
+   a fork whose path has no "playwright" (`patchright-core`) still counts. `.links` misses some installs (seen 07.12.2026), so put your project
    directories in `pw_scan_roots_extra` in `maint.conf` as a backstop. An unregistered
    project outside every root looks unpinned, so the shipped rule is `auto=no` and runs
    only with `--all`. The links are read from the cache the rule points at, once per
@@ -161,12 +162,15 @@ Each Playwright version pins its own Chromium revision, so upgrades leave orphan
 Safety rules:
 
 - The scan fails closed. Nothing is pruned that run if a `find` or `jq` step errors, a
-  built-in root or a link target sits on an unmounted or empty `/mnt/<drive>`, a
+  built-in root or a link target sits on an unmounted or empty `/mnt/<drive>` (for a
+  link target, also after resolving symlinks, so `~/work -> /mnt/d/work` counts), a
   `pw_scan_roots_extra` directory is missing, `.links` or one of its files cannot be
-  read, a link file holds something other than one absolute path, or no
-  `browsers.json` is found at all ("unknown", not "nothing needed"). Only a missing
-  built-in root under `$HOME`, a link target that is gone (a deleted project) on a
-  mounted drive, an empty link file, and a cache without `.links` are skipped.
+  read, a link file holds something other than one absolute path, a link target
+  exists without a readable `browsers.json`, a missing link target sits under a
+  directory that cannot be searched, or no `browsers.json` is found at all
+  ("unknown", not "nothing needed"). Only a missing built-in root under `$HOME`, a
+  link target that is gone (a deleted project) on a mounted drive, an empty link
+  file, and a cache without `.links` are skipped.
 - wsl-maint never edits `.links`: it belongs to Playwright, and a stale entry is
   harmless (skipped above).
 - A missing folder from `pw_scan_roots_extra` blocks deletion because the user named it,
